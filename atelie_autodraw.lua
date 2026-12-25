@@ -1,3 +1,4 @@
+print("[Ateliê] carregando...")
 --  Ateliê AutoDraw  |  Delta mobile
 --  Cole o link, posicione a moldura sobre a área de desenho, toque em Desenhar.
 
@@ -2498,4 +2499,4 @@ do
 			else info.Text = "A área de transferência não tem um link." end
 		end)
 	end
-	button(win, "Mais resultados", UDim2.fr
+	button(
