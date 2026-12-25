@@ -245,6 +245,7 @@ local function kmeans(img, k, pause)
 		for _, p in ipairs(list) do
 			breathe()
 			local s = sum[nearest(p[1], p[2], p[3], cen)]
+			breathe()
 			s[1], s[2], s[3], s[4] = s[1] + p[1], s[2] + p[2], s[3] + p[3], s[4] + 1
 		end
 		for i = 1, k do
@@ -686,6 +687,298 @@ end
 
 local function isWhite(r, g, b) return min(r, g, b) > 238 end
 
+-- separa o personagem: o fundo é o que se parece com a borda e está ligado a ela
+local function subjectMask(img, wall, w, h)
+	local R, G, B = img.R, img.G, img.B
+	local m, groups, total = max(2, floor(min(w, h) * 0.02)), {}, 0
+	for y = 0, h - 1, 2 do
+		breathe()
+		for x = 0, w - 1, 2 do
+			if x < m or y < m or x >= w - m or y >= h - m then
+				local i, hit = y * w + x + 1, nil
+				for _, g in ipairs(groups) do
+					if (R[i]-g[1])^2 + (G[i]-g[2])^2 + (B[i]-g[3])^2 < 900 then hit = g; break end
+				end
+				if hit then
+					local n = hit[4] + 1
+					hit[1], hit[2], hit[3], hit[4] = hit[1] + (R[i]-hit[1])/n, hit[2] + (G[i]-hit[2])/n, hit[3] + (B[i]-hit[3])/n, n
+				else groups[#groups + 1] = { R[i], G[i], B[i], 1 } end
+				total = total + 1
+			end
+		end
+	end
+	local keep = {}
+	for _, g in ipairs(groups) do if g[4] >= total * 0.06 then keep[#keep + 1] = g end end
+	local function near(i, t)
+		for _, g in ipairs(keep) do
+			if (R[i]-g[1])^2 + (G[i]-g[2])^2 + (B[i]-g[3])^2 < t * t then return true end
+		end
+		return false
+	end
+	local bg, queue = {}, {}
+	local function push(i, from)
+		if bg[i] or wall[i] then return end
+		-- cor da borda, ou degradê suave continuando o fundo
+		if near(i, 34) or (from and (R[i]-R[from])^2 + (G[i]-G[from])^2 + (B[i]-B[from])^2 < 40 and near(i, 90)) then
+			bg[i] = true; queue[#queue + 1] = i
+		end
+	end
+	for x = 1, w do push(x); push((h - 1) * w + x) end
+	for y = 0, h - 1 do push(y * w + 1); push(y * w + w) end
+	while #queue > 0 do
+		breathe()
+		local i = table.remove(queue)
+		local x = (i - 1) % w
+		if x > 0 then push(i - 1, i) end
+		if x < w - 1 then push(i + 1, i) end
+		if i > w then push(i - w, i) end
+		if i <= (h - 1) * w then push(i + w, i) end
+	end
+	-- descarta texto, marca d'água e sujeira: pedaços minúsculos perto do tamanho do personagem
+	local seen, comps, largest = {}, {}, 0
+	for i = 1, w * h do
+		if not bg[i] and not seen[i] then
+			local list, k = { i }, 1
+			seen[i] = true
+			while k <= #list do
+				breathe()
+				local j = list[k]
+				k = k + 1
+				local x = (j - 1) % w
+				for _, n in ipairs({ x > 0 and j - 1 or j, x < w - 1 and j + 1 or j, j - w, j + w }) do
+					if n >= 1 and n <= w * h and not bg[n] and not seen[n] then seen[n] = true; list[#list + 1] = n end
+				end
+			end
+			comps[#comps + 1] = list
+			largest = max(largest, #list)
+		end
+	end
+	local sub, count = {}, 0
+	for _, list in ipairs(comps) do
+		if #list >= max(12, largest * 0.0018) then
+			for _, j in ipairs(list) do sub[j] = true end
+			count = count + #list
+		end
+	end
+	if count < w * h * 0.03 or count > w * h * 0.97 then return nil end
+	return sub
+end
+
+-- distância até a borda da própria região de cor (uma passada serve para todas)
+local function isoLines(which, w, h, inset, step, all, pause)
+	local d = {}
+	for i = 1, w * h do d[i] = which[i] > 0 and 1e6 or 0 end
+	breathe()
+	local function relax(i, n, cost)
+		local v = (which[n] == which[i]) and d[n] + cost or cost
+		if v < d[i] then d[i] = v end
+	end
+	for y = 0, h - 1 do
+		breathe()
+		for x = 0, w - 1 do
+			local i = y * w + x + 1
+			if which[i] > 0 then
+				if x == 0 or y == 0 or x == w - 1 or y == h - 1 then d[i] = 1
+				else relax(i, i - 1, 1); relax(i, i - w, 1); relax(i, i - w - 1, 1.414); relax(i, i - w + 1, 1.414) end
+			end
+		end
+	end
+	for y = h - 2, 1, -1 do
+		breathe()
+		for x = w - 2, 1, -1 do
+			local i = y * w + x + 1
+			if which[i] > 0 then relax(i, i + 1, 1); relax(i, i + w, 1); relax(i, i + w + 1, 1.414); relax(i, i + w - 1, 1.414) end
+		end
+	end
+	local function band(i) return d[i] <= inset and -1 or floor((d[i] - inset) / step) end
+	local iso = {}
+	for i = 1, w * h do
+		iso[i] = false
+		if which[i] > 0 then
+			local b = band(i)
+			if b >= 0 and (all or b == 0) and (band(i - 1) < b or band(i + 1) < b or (d[i - w] and band(i - w) < b) or (d[i + w] and band(i + w) < b)) then iso[i] = true end
+		end
+	end
+	local out = {}
+	for _, p in ipairs(join(chains(thin(iso, w, h, pause), w, h), 2.5)) do
+		if #p > 1 then out[#out + 1] = { label = which[floor(p[1][2]) * w + floor(p[1][1]) + 1], path = refine(p, 50, 0.8) } end
+	end
+	return out
+end
+
+-- pinta em "remendos" como uma pessoa: cada pedaço numa direção, com o pulso fazendo leve curva
+local ANGLES = { -0.95, -0.45, 0.3, 0.75, 1.15 }
+local function humanFill(inside, w, h, step, cell, margin, minLen, out)
+	local patches, order_ = {}, {}
+	local function seed(gx, gy)
+		return (gx + 0.5 + 0.3 * math.sin(gx * 12.9 + gy * 4.1)) * cell, (gy + 0.5 + 0.3 * math.sin(gx * 7.3 + gy * 9.7)) * cell
+	end
+	for y = 0, h - 1 do
+		breathe()
+		for x = 0, w - 1 do
+			local i = y * w + x + 1
+			if inside(i) then
+				local gx, gy = floor(x / cell), floor(y / cell)
+				local list, best = {}, math.huge
+				for dy = -1, 1 do
+					for dx = -1, 1 do
+						local sx, sy = seed(gx + dx, gy + dy)
+						local dd = math.sqrt((x - sx) ^ 2 + (y - sy) ^ 2)
+						list[#list + 1] = { dd, gx + dx, gy + dy }
+						best = min(best, dd)
+					end
+				end
+				for _, c in ipairs(list) do
+					if c[1] <= best + margin then
+						local key = (c[3] + 2) * 1000 + c[2] + 2
+						local p = patches[key]
+						if not p then p = { set = {}, x0 = x, y0 = y, x1 = x, y1 = y, gx = c[2], gy = c[3] }; patches[key] = p; order_[#order_ + 1] = key end
+						p.set[i] = true
+						p.x0, p.y0, p.x1, p.y1 = min(p.x0, x), min(p.y0, y), max(p.x1, x), max(p.y1, y)
+					end
+				end
+			end
+		end
+	end
+	table.sort(order_)
+	for _, key in ipairs(order_) do
+		breathe()
+		local p = patches[key]
+		local ang = ANGLES[(p.gx * 2 + p.gy * 3) % #ANGLES + 1]
+		local c, s = math.cos(ang), math.sin(ang)
+		local u0, u1, v0, v1 = 1e9, -1e9, 1e9, -1e9
+		for _, q in ipairs({ { p.x0, p.y0 }, { p.x1, p.y0 }, { p.x0, p.y1 }, { p.x1, p.y1 } }) do
+			local u, v = q[1] * c + q[2] * s, q[2] * c - q[1] * s
+			u0, u1, v0, v1 = min(u0, u), max(u1, u), min(v0, v), max(v1, v)
+		end
+		local amp, len = step * 1.3, cell * 0.3
+		local v, flip = v0 - amp + step / 2, false
+		while v <= v1 + amp do
+			breathe()
+			local segs, seg, lastPt, since = {}, nil, nil, 0
+			local u = u0
+			while u <= u1 + 1 do
+				local vv = v + amp * math.sin(u / len + p.gx + p.gy * 2) -- mesma curva em todas: sem falhas
+				local x, y = floor(u * c - vv * s + 0.5), floor(u * s + vv * c + 0.5)
+				if x >= 0 and y >= 0 and x < w and y < h and p.set[y * w + x + 1] then
+					if not seg then seg = { { x, y } }; since = 0 end
+					since = since + 0.8
+					lastPt = { x, y }
+					if since >= 5 then seg[#seg + 1] = lastPt; since = 0 end
+				elseif seg then
+					if since > 0 then seg[#seg + 1] = lastPt end
+					segs[#segs + 1] = seg; seg = nil
+				end
+				u = u + 0.8
+			end
+			if seg then if since > 0 then seg[#seg + 1] = lastPt end; segs[#segs + 1] = seg end
+			for i = 1, #segs do
+				local g = segs[flip and (#segs - i + 1) or i]
+				if length(g) >= minLen then
+					if flip then
+						local r = {}
+						for k = #g, 1, -1 do r[#r + 1] = g[k] end
+						g = r
+					end
+					out[#out + 1] = g
+				end
+			end
+			flip = not flip
+			v = v + step
+		end
+	end
+end
+
+-- modo colorir: tons parecidos viram um só, manchas picadas são alisadas e as regiões se sobrepõem
+local function colorLayers(img, pal, lines, ink, free, w, h, bw, cfg, pause)
+	local N = w * h
+	local which, counts, colors = {}, {}, {}
+	for k = 1, #pal do counts[k] = 0; colors[k] = pal[k] end
+	for i = 1, N do
+		which[i] = free[i] and nearest(img.R[i], img.G[i], img.B[i], pal) or 0
+		if which[i] > 0 then counts[which[i]] = counts[which[i]] + 1 end
+		if i % 2048 == 0 then breathe() end
+	end
+	local remap = {}
+	for k = 1, #pal do remap[k] = k end
+	if not pal[1].entry then
+		for a = 1, #pal do
+			for b = a + 1, #pal do
+				if remap[a] == a and remap[b] == b and dist(colors[a][1], colors[a][2], colors[a][3], colors[b]) < 1400 then
+					local n = counts[a] + counts[b]
+					if n > 0 then
+						local c = {}
+						for j = 1, 3 do c[j] = (colors[a][j] * counts[a] + colors[b][j] * counts[b]) / n end
+						colors[a], counts[a], counts[b] = c, n, 0
+					end
+					remap[b] = a
+				end
+			end
+		end
+		for i = 1, N do if which[i] > 0 then which[i] = remap[which[i]] end end
+	end
+	for _ = 1, 2 do -- voto da vizinhança
+		local nxt = {}
+		for i = 1, N do
+			local k = which[i]
+			if k > 0 then
+				local tally, best, bn = {}, k, 0
+				for _, o in ipairs({ -w - 1, -w, -w + 1, -1, 0, 1, w - 1, w, w + 1 }) do
+					local v = which[i + o]
+					if v and v > 0 then
+						tally[v] = (tally[v] or 0) + 1
+						if tally[v] > bn then best, bn = v, tally[v] end
+					end
+				end
+				k = bn >= 5 and best or k
+			end
+			nxt[i] = k
+			if i % 1024 == 0 then breathe() end
+		end
+		which = nxt
+		if pause then pause() end
+	end
+	local step = max(1, min(bw * cfg.fill / 100, bw * 0.7))
+	local minLen = max(2, bw * 0.6)
+	local edges = isoLines(which, w, h, max(0.5, bw * 0.4), step, cfg.paint == "Contorno", pause)
+	local ids = {}
+	for k = 1, #pal do
+		local c = colors[k]
+		if remap[k] == k and not isWhite(c[1], c[2], c[3]) then ids[#ids + 1] = k end
+	end
+	table.sort(ids, function(a, b) return lum(colors[a][1], colors[a][2], colors[a][3]) > lum(colors[b][1], colors[b][2], colors[b][3]) end)
+	local out = {}
+	for _, k in ipairs(ids) do
+		local paths = {}
+		for _, e in ipairs(edges) do if e.label == k then paths[#paths + 1] = e.path end end
+		order(paths, pause)
+		if cfg.paint ~= "Contorno" then
+			local function inside(i) -- um pixel além da região, para não sobrar fresta entre cores
+				if which[i] == k then return true end
+				return (which[i] > 0 or lines[i]) and (which[i-1] == k or which[i+1] == k or which[i-w] == k or which[i+w] == k)
+			end
+			local fills = {}
+			if cfg.paint == "Humana" then
+				humanFill(inside, w, h, step, max(36, max(w, h) / 7), max(2, bw), minLen, fills)
+			else
+				hatch(inside, w, h, step, math.pi / 4, cfg.flow, minLen, fills)
+				order(fills, pause)
+			end
+			for _, p in ipairs(fills) do paths[#paths + 1] = p end
+		end
+		if #paths > 0 then out[#out + 1] = { color = colors[k], paths = paths } end
+	end
+	local rs, gs, bs, n = 0, 0, 0, 0
+	for i = 1, N do
+		if lines[i] and ink[i] then rs, gs, bs, n = rs + img.R[i], gs + img.G[i], bs + img.B[i], n + 1 end
+	end
+	local lc = n > 0 and { rs / n * 0.62, gs / n * 0.6, bs / n * 0.62 } or { 45, 38, 48 }
+	if pal[1].entry then lc = pal[nearest(lc[1], lc[2], lc[3], pal)] end
+	local paths = finish(lines, w, h, bw, cfg, pause)
+	if #paths > 0 then out[#out + 1] = { color = lc, paths = paths } end -- contorno por cima de tudo
+	return out
+end
+
 -- style: "contorno" | "sombra" (arte) | "solido" | "cores"; bw = largura do pincel em pixels da imagem
 local function buildLayers(src, style, sens, pal, bw, pause, cfg)
 	local w, h = src.w, src.h
@@ -712,7 +1005,9 @@ local function buildLayers(src, style, sens, pal, bw, pause, cfg)
 			if style == "solido" then ink[i] = g < 128 + (sens - 50) * 2
 			else
 				local s, a = sum(x, y, radius)
-				ink[i] = g < absT or (g < 235 and s / a - g > C)
+				local value = g -- colorindo, cor viva não é linha: só conta o que é escuro em todos os canais
+				if style == "cores" then value = max(img.R[i], img.G[i], img.B[i]) end
+				ink[i] = value < absT or (g < 235 and s / a - g > C)
 			end
 		end
 	end
@@ -745,35 +1040,19 @@ local function buildLayers(src, style, sens, pal, bw, pause, cfg)
 	local diag = math.pi / 4
 
 	if style == "cores" then
-		local free = {}
-		for i = 1, N do free[i] = not lines[i] and not bg[i] and not isWhite(img.R[i], img.G[i], img.B[i]) end
-		breathe()
 		if #pal == 0 then return {} end
-		local which = {}
-		for i = 1, N do which[i] = free[i] and nearest(img.R[i], img.G[i], img.B[i], pal) or 0 end
-		breathe()
-		local ids = {}
-		for k = 1, #pal do
-			if not isWhite(pal[k][1], pal[k][2], pal[k][3]) then ids[#ids + 1] = k end
-		end
-		table.sort(ids, function(a, b) return lum(pal[a][1], pal[a][2], pal[a][3]) > lum(pal[b][1], pal[b][2], pal[b][3]) end)
-		local out = {}
-		for _, k in ipairs(ids) do
-			local fills = {}
-			hatch(function(i) return which[i] == k end, w, h, step, diag, cfg.flow, minLen, fills)
-			if #fills > 0 then out[#out + 1] = { color = pal[k], paths = order(fills, pause) } end
-		end
-		local rs, gs, bs, n = 0, 0, 0, 0
+		local sub = cfg.subject and subjectMask(img, ink, w, h)
+		local near = sub and integral(function(i) return sub[i] and 1 or 0 end, w, h)
+		local free = {}
 		for i = 1, N do
-			breathe()
-			if lines[i] then rs, gs, bs, n = rs + img.R[i], gs + img.G[i], bs + img.B[i], n + 1 end
+			if near and lines[i] and near((i - 1) % w, floor((i - 1) / w), 2) == 0 then lines[i] = false end
+			local keep
+			if sub then keep = sub[i] else keep = not bg[i] end
+			free[i] = not lines[i] and keep == true and not isWhite(img.R[i], img.G[i], img.B[i])
+			if i % 2048 == 0 then breathe() end
 		end
-		if n > 0 then
-			local lc = { rs / n * 0.62, gs / n * 0.6, bs / n * 0.62 }
-			if pal[1].entry then lc = pal[nearest(lc[1], lc[2], lc[3], pal)] end
-			local paths = finish(lines, w, h, bw, cfg, pause)
-			if #paths > 0 then out[#out + 1] = { color = lc, paths = paths } end -- contorno por cima de tudo
-		end
+		local out = colorLayers(img, pal, lines, ink, free, w, h, bw, cfg, pause)
+		out.noSubject = cfg.subject and not sub
 		return out
 	end
 
@@ -929,7 +1208,7 @@ local function parseBing(body)
 		local thumb = block:match("&quot;turl&quot;:&quot;(.-)&quot;")
 		if full and thumb and not seen[full] then
 			seen[full] = true
-			list[#list + 1] = { full = (full:gsub("&amp;", "&")), thumb = (thumb:gsub("&amp;", "&")) }
+			list[#list + 1] = { full = (full:gsub("&amp;", "&")), thumb = (thumb:gsub("&amp;", "&")), title = block:match("&quot;t&quot;:&quot;(.-)&quot;") or "" }
 		end
 	end
 	return list
@@ -946,19 +1225,105 @@ local function rgb2hsv(r, g, b)
 	return hue / 6, hi > 0 and d / hi or 0, hi / 255
 end
 
--- kind "anel": matiz no anel (vermelho no topo, sentido horário) e quadrado S/V
--- kind "disco": matiz pelo ângulo (vermelho à direita, anti-horário), saturação pelo raio, barra de brilho
-local function pickerPoints(color, kind, mirror, wheel, box)
-	local hue, s, v = rgb2hsv(color[1], color[2], color[3])
-	local R = wheel.w / 2
-	local cx, cy, a = wheel.x + R, wheel.y + R, hue * 2 * math.pi
-	if kind == "disco" then
-		return { cx + math.cos(a) * s * R * 0.96, cy - math.sin(a) * s * R * 0.96 },
-			{ box.x + box.w / 2, box.y + 2 + (1 - v) * (box.h - 4) }
+-- seletores do jogo. Matiz: posição = off + dir * matiz (fração de volta, ou do comprimento)
+local function barPoint(b, f)
+	if b.w > b.h then return { b.x + 2 + f * (b.w - 4), b.y + b.h / 2 } end
+	return { b.x + b.w / 2, b.y + 2 + f * (b.h - 4) }
+end
+local function level(b, t, flip) -- barra de 0 a t: em pé cresce para cima, deitada para a direita
+	if flip then t = 1 - t end
+	return barPoint(b, b.w > b.h and t or 1 - t)
+end
+local function huePoint(P, hue)
+	local f = (P.off + P.dir * hue) % 1
+	if P.kind == "anel" or P.kind == "disco" then
+		local R = P.wheel.w / 2
+		local rad = R * (P.kind == "anel" and 0.91 or 0.75)
+		return { P.wheel.x + R + math.sin(f * 2 * math.pi) * rad, P.wheel.y + R - math.cos(f * 2 * math.pi) * rad }
 	end
-	local sx = mirror and (1 - s) or s
-	return { cx + math.sin(a) * R * 0.91, cy - math.cos(a) * R * 0.91 },
-		{ box.x + 2 + sx * (box.w - 4), box.y + 2 + (1 - v) * (box.h - 4) }
+	if P.kind == "quadro" then
+		local b = P.box
+		if P.axis == "y" then return { b.x + b.w * (P.flipS and 0.8 or 0.2), b.y + 2 + f * (b.h - 4) } end
+		return { b.x + 2 + f * (b.w - 4), b.y + b.h * (P.flipS and 0.8 or 0.2) }
+	end
+	return barPoint(P.b1, f)
+end
+local function pickerTaps(color, P)
+	local hue, s, v = rgb2hsv(color[1], color[2], color[3])
+	local function svPoint()
+		local b = P.box
+		local x = P.flipS and 1 - s or s
+		local y = P.flipV and v or 1 - v
+		return { b.x + 2 + x * (b.w - 4), b.y + 2 + y * (b.h - 4) }
+	end
+	if P.kind == "rgb" then
+		return { level(P.b1, color[1] / 255, P.flipV), level(P.b2, color[2] / 255, P.flipV), level(P.b3, color[3] / 255, P.flipV) }
+	elseif P.kind == "hsv" then
+		return { huePoint(P, hue), level(P.b2, s, P.flipS), level(P.b3, v, P.flipV) }
+	elseif P.kind == "svbarra" then
+		return { huePoint(P, hue), svPoint() }
+	elseif P.kind == "anel" then
+		return { huePoint(P, hue), svPoint() }
+	elseif P.kind == "disco" then
+		local R, f = P.wheel.w / 2, (P.off + P.dir * hue) % 1
+		return { level(P.b1, v, P.flipV),
+			{ P.wheel.x + R + math.sin(f * 2 * math.pi) * s * R * 0.96, P.wheel.y + R - math.cos(f * 2 * math.pi) * s * R * 0.96 } }
+	end
+	local b, f = P.box, (P.off + P.dir * hue) % 1 -- quadro: matiz num eixo, saturação no outro
+	local other = P.flipS and s or 1 - s
+	local x, y = f, other
+	if P.axis == "y" then x, y = other, f end
+	return { level(P.b1, v, P.flipV), { b.x + 2 + x * (b.w - 4), b.y + 2 + y * (b.h - 4) } }
+end
+-- dois toques (vermelho e verde) definem onde a matiz começa e para que lado anda
+local function solveHue(P, red, green)
+	if P.kind == "quadro" then P.axis = abs(green[2] - red[2]) > abs(green[1] - red[1]) and "y" or "x" end
+	local function fraction(p)
+		if P.kind == "anel" or P.kind == "disco" then
+			local R = P.wheel.w / 2
+			return (atan2(p[1] - P.wheel.x - R, P.wheel.y + R - p[2]) / (2 * math.pi)) % 1
+		end
+		if P.kind == "quadro" then
+			local b = P.box
+			return clamp(P.axis == "y" and (p[2] - b.y - 2) / (b.h - 4) or (p[1] - b.x - 2) / (b.w - 4), 0, 1)
+		end
+		local b = P.b1
+		return clamp(b.w > b.h and (p[1] - b.x - 2) / (b.w - 4) or (p[2] - b.y - 2) / (b.h - 4), 0, 1)
+	end
+	P.off = fraction(red)
+	P.dir = (fraction(green) - P.off) % 1 < 0.5 and 1 or -1
+	return P
+end
+
+-- "mesmo estilo": compara cor, quantidade de branco/preto e densidade de linhas
+local function styleSignature(img)
+	local sig = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 }
+	local n = img.w * img.h
+	for i = 1, n do
+		local r, g, b = img.R[i], img.G[i], img.B[i]
+		local hue, s, v = rgb2hsv(r, g, b)
+		sig[1] = sig[1] + s / n
+		if s < 0.12 and v > 0.85 then sig[2] = sig[2] + 1 / n end
+		if v < 0.35 then sig[3] = sig[3] + 1 / n end
+		if i % img.w ~= 0 and abs(lum(r, g, b) - lum(img.R[i+1], img.G[i+1], img.B[i+1])) > 30 then sig[4] = sig[4] + 1 / n end
+		local bin = 5 + floor(hue * 6 + 0.5) % 6
+		if s > 0.15 then sig[bin] = sig[bin] + s / n end
+	end
+	return sig
+end
+local function styleDistance(a, b)
+	local weight = { 2, 1.5, 1.2, 3, 2, 2, 2, 2, 2, 2 }
+	local d = 0
+	for i = 1, #weight do d = d + weight[i] * abs(a[i] - b[i]) end
+	return d
+end
+
+local function upgradePicker(P)
+	if not P.kind then return P end
+	if P.off == nil then P.off, P.dir = P.kind == "disco" and 0.25 or 0, P.kind == "disco" and -1 or 1 end
+	if P.mirror ~= nil then P.flipS, P.mirror = P.mirror, nil end
+	if P.kind == "disco" and not P.b1 then P.b1 = P.box end
+	return P
 end
 
 -- um ponto por quadro: freia no começo e no fim do traço e nunca corta quina
@@ -1034,6 +1399,7 @@ local PRESETS = {
 }
 local function copy(t) local o = {}; for k, v in pairs(t or {}) do o[k] = v end; return o end
 S.cfg = copy(PRESETS[S.preset])
+S.cfg.subject, S.cfg.paint = true, "Humana"
 local conns = {}
 local FOLDER = "atelie_autodraw"
 local canFile = writefile and readfile and isfile and makefolder and isfolder
@@ -1046,11 +1412,14 @@ end) end
 if saved.custom then S.custom = saved.custom end
 if saved.preset == "Personalizado" and S.custom then S.preset = saved.preset; for k, v in pairs(S.custom) do S.cfg[k] = v end
 elseif PRESETS[saved.preset] then S.preset = saved.preset; S.cfg = copy(PRESETS[saved.preset]) end
-if saved.pickers and saved.pickers[tostring(game.PlaceId)] then S.picker = saved.pickers[tostring(game.PlaceId)] end
+if S.cfg.subject == nil then S.cfg.subject = saved.subject ~= false end
+S.cfg.paint = S.cfg.paint or saved.paint or "Humana"
+if saved.pickers and saved.pickers[tostring(game.PlaceId)] then S.picker = upgradePicker(saved.pickers[tostring(game.PlaceId)]) end
 local function save()
 	if not canFile then return end
 	pcall(function()
 		saved.preset, saved.custom = S.preset, S.custom
+		saved.subject, saved.paint = S.cfg.subject, S.cfg.paint
 		saved.pickers = saved.pickers or {}
 		if S.picker.ready then saved.pickers[tostring(game.PlaceId)] = S.picker end
 		writefile(FOLDER .. "/config.json", HttpService:JSONEncode(saved))
@@ -1339,7 +1708,7 @@ for i, name in ipairs({ "Imagem", "Tela", "Cores", "Ajustes" }) do
 	pages[i] = make(i == 4 and "ScrollingFrame" or "Frame", { Size = UDim2.new(1, -24, 0, 176), BackgroundTransparency = 1, BorderSizePixel = 0 }, panel)
 end
 pages[4].ScrollBarThickness = 3
-pages[4].CanvasSize = UDim2.fromOffset(0, 626)
+pages[4].CanvasSize = UDim2.fromOffset(0, 692)
 
 local status = label(panel, "Cole um link e toque em Carregar.", UDim2.fromOffset(12, 258), UDim2.new(1, -24, 0, 26))
 local bar = make("Frame", { Position = UDim2.fromOffset(12, 286), Size = UDim2.new(1, -24, 0, 4), BackgroundColor3 = C.card, BorderSizePixel = 0 }, panel)
@@ -1428,7 +1797,7 @@ end
 local function signature()
 	local _, _, w, h = rect()
 	local parts = { S.url, S.style, S.sens, S.brush, S.hexCount, floor(w), floor(h), #S.palette, tostring(S.hexBox), tostring(S.picker.ready) }
-	for _, k in ipairs({ "res", "smooth", "shake", "easing", "detail", "black", "fill", "shade", "denoise", "pause", "passes", "flow", "seams", "bg" }) do
+	for _, k in ipairs({ "res", "smooth", "shake", "easing", "detail", "black", "fill", "shade", "denoise", "pause", "passes", "flow", "seams", "bg", "subject", "paint" }) do
 		parts[#parts + 1] = S.cfg[k]
 	end
 	for i = 1, #parts do parts[i] = tostring(parts[i]) end
@@ -1471,6 +1840,7 @@ local function prepare(forDraw)
 				seconds = seconds + (0.13 + S.cfg.pause / 1000 + max(3, frameCount) / 60) * S.cfg.passes
 			end
 		end
+		if S.layers.noSubject then toast("Não separei o personagem do fundo; vou pintar tudo.") end
 		assert(strokes > 0, "nada para desenhar; mude o estilo ou a sensibilidade")
 		local eta = math.ceil(seconds)
 		status.Text = string.format("%dx%d, %d traços, cerca de %d:%02d", img.w, img.h, strokes, floor(eta / 60), eta % 60)
@@ -1747,8 +2117,7 @@ end
 local function pickColor(color)
 	local P = S.picker
 	if P.open then tap(P.open[1], P.open[2]); task.wait(0.45) end
-	local a, b = pickerPoints(color, P.kind, P.mirror, P.wheel, P.box)
-	tap(a[1], a[2]); tap(b[1], b[2])
+	for _, q in ipairs(pickerTaps(color, P)) do tap(q[1], q[2]) end
 	if P.ok then tap(P.ok[1], P.ok[2]); task.wait(0.35) end
 end
 local function chooseColor(color)
@@ -1920,11 +2289,12 @@ go.TextSize = 15
 ---------------------------------------------------------------- ajustes e botão ✨
 do
 	local paints, chipsP, toggles, pending, before = {}, {}, {}, 0, "Equilíbrio"
-	local star
+	local star, paintBtn
 	local function paintAll()
 		for _, f in ipairs(paints) do f() end
 		for name, b in pairs(chipsP) do tween(b, 0.2, { BackgroundColor3 = name == S.preset and C.pink or C.card }) end
 		for key, t in pairs(toggles) do t[1].Text = t[2] .. (S.cfg[key] and ": LIGADO" or ": desligado") end
+		if paintBtn then paintBtn.Text = "Direção da pintura: " .. S.cfg.paint end
 		tween(star, 0.2, { BackgroundColor3 = S.preset == "Obra-prima" and C.pink or C.card })
 	end
 	local function redo() -- refaz a prévia depois que a pessoa para de mexer
@@ -1966,6 +2336,13 @@ do
 		end), d[2] }
 		y = y + 32
 	end
+	paintBtn = button(page, "", UDim2.fromOffset(0, y + 32), UDim2.fromOffset(268, 28), C.card, function()
+		S.cfg.paint = ({ Humana = "Contorno", Contorno = "Diagonal", Diagonal = "Humana" })[S.cfg.paint] or "Humana"
+		custom(); redo()
+	end)
+	toggles.subject = { button(page, "", UDim2.fromOffset(0, y), UDim2.fromOffset(268, 28), C.cyan, function()
+		S.cfg.subject = not S.cfg.subject; custom(); redo()
+	end), "Colorir só o personagem" }
 	star = button(panel, "✨ Arte+", UDim2.fromOffset(214, 296), UDim2.fromOffset(74, 32), C.card, function()
 		if S.preset == "Obra-prima" then preset(before)
 		else before = S.preset; preset("Obra-prima"); toast("Obra-prima ligada: curvas suaves, mão humana e hachura que segue a forma.") end
@@ -1990,6 +2367,7 @@ do
 	make("UIGridLayout", { CellSize = UDim2.fromOffset(96, 96), CellPadding = UDim2.fromOffset(6, 6), SortOrder = Enum.SortOrder.LayoutOrder }, grid)
 	local info = label(win, "Toque numa imagem para usar. Busca segura sempre ligada.", UDim2.fromOffset(12, 276), UDim2.fromOffset(280, 30))
 	local source, first, gen, count, chipsG = "Pinterest", 1, 0, 0, {}
+	local chosen, similar
 	local function close()
 		gen = gen + 1
 		tween(sc, 0.2, { Scale = 0 }).Completed:Connect(function() if sc.Scale < 0.05 then win.Visible = false end end)
@@ -2012,46 +2390,98 @@ do
 			end
 		end
 	end
+	local function bing(q, from)
+		local body = fetch("https://www.bing.com/images/async?q=" .. HttpService:UrlEncode(q .. (source == "Pinterest" and " pinterest" or "")) .. "&first=" .. from .. "&count=24&adlt=strict&mmasync=1",
+			{ ["User-Agent"] = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120 Safari/537.36", ["Cookie"] = "SRCHHPGUSR=ADLT=STRICT" })
+		local list = parseBing(body)
+		if source == "Pinterest" then
+			local pins = {}
+			for _, r in ipairs(list) do if r.full:find("pinimg.com", 1, true) then pins[#pins + 1] = r end end
+			if #pins >= 6 then list = pins end
+		end
+		return list
+	end
+	local function empty()
+		first, count = 1, 0
+		for _, c in ipairs(grid:GetChildren()) do if c:IsA("ImageButton") then c:Destroy() end end
+	end
+	local function show(list, id)
+		for _, r in ipairs(list) do
+			if id ~= gen then return end
+			count = count + 1
+			local cell = make("ImageButton", { BackgroundColor3 = C.card, BorderSizePixel = 0, ScaleType = Enum.ScaleType.Crop, Image = "", LayoutOrder = count, ZIndex = 21 }, grid)
+			round(cell, 8)
+			on(cell.Activated, function()
+				chosen = { thumb = r.thumb, title = r.title, query = query.Text }
+				S.url, S.fallback, S.fallbackFor = r.full, r.thumb, r.full
+				input.Text = r.full
+				close(); task.spawn(prepare)
+			end)
+			local like = button(cell, "≈", UDim2.new(1, -30, 1, -28), UDim2.fromOffset(28, 26), C.pink, function()
+				chosen = { thumb = r.thumb, title = r.title, query = query.Text }
+				similar()
+			end)
+			like.ZIndex = 23
+			grid.CanvasSize = UDim2.fromOffset(0, math.ceil(count / 4) * 102)
+			pcall(thumb, cell, r.thumb, id)
+		end
+	end
 	local function search(more)
 		if query.Text:match("^%s*$") then info.Text = "Escreva o que procurar."; return end
 		gen = gen + 1
 		local id = gen
-		if not more then
-			first, count = 1, 0
-			for _, c in ipairs(grid:GetChildren()) do if c:IsA("ImageButton") then c:Destroy() end end
-		end
+		if not more then empty() end
 		info.Text = "Procurando..."
 		task.spawn(function()
-			local ok, list = pcall(function()
-				local q = query.Text .. (source == "Pinterest" and " pinterest" or "")
-				local body = fetch("https://www.bing.com/images/async?q=" .. HttpService:UrlEncode(q) .. "&first=" .. first .. "&count=24&adlt=strict&mmasync=1",
-					{ ["User-Agent"] = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120 Safari/537.36", ["Cookie"] = "SRCHHPGUSR=ADLT=STRICT" })
-				return parseBing(body)
-			end)
+			local ok, list = pcall(bing, query.Text, first)
 			if id ~= gen then return end
 			if not ok or #list == 0 then info.Text = "Nada encontrado ou a busca falhou. Tente outras palavras."; return end
-			if source == "Pinterest" then
-				local pins = {}
-				for _, r in ipairs(list) do if r.full:find("pinimg.com", 1, true) then pins[#pins + 1] = r end end
-				if #pins >= 6 then list = pins end
-			end
 			first = first + 24
-			info.Text = "Toque numa imagem para usar."
-			for _, r in ipairs(list) do
-				if id ~= gen then return end
-				count = count + 1
-				local cell = make("ImageButton", { BackgroundColor3 = C.card, BorderSizePixel = 0, ScaleType = Enum.ScaleType.Crop, Image = "", LayoutOrder = count, ZIndex = 21 }, grid)
-				round(cell, 8)
-				on(cell.Activated, function()
-					S.url, S.fallback, S.fallbackFor = r.full, r.thumb, r.full
-					input.Text = r.full
-					close(); task.spawn(prepare)
-				end)
-				grid.CanvasSize = UDim2.fromOffset(0, math.ceil(count / 4) * 102)
-				pcall(thumb, cell, r.thumb, id)
-			end
+			info.Text = "Toque para usar. ≈ procura parecidas."
+			show(list, id)
 		end)
 	end
+	-- palavras do título + comparação visual (cor, traço, fundo) com a escolhida
+	function similar()
+		if not chosen then info.Text = "Escolha uma imagem primeiro."; return end
+		gen = gen + 1
+		local id = gen
+		empty()
+		info.Text = "Procurando parecidas..."
+		task.spawn(function()
+			local function signatureOf(url)
+				return styleSignature(decodePNG((fetch("https://wsrv.nl/?url=" .. HttpService:UrlEncode(url) .. "&w=48&h=48&fit=inside&output=png")), breathe))
+			end
+			local words = {}
+			for word in ((chosen.query or "") .. " " .. (chosen.title or ""):gsub("&[#%w]+;", " ")):lower():gmatch("[^%s%p]+") do
+				if #word > 2 and word ~= "pinterest" and word ~= "pin" and not words[word] and #words < 7 then words[word] = true; words[#words + 1] = word end
+			end
+			if #words == 0 then info.Text = "Escreva uma palavra sobre a imagem e toque em ≈ de novo."; return end
+			local ok, err = pcall(function()
+				local ref = signatureOf(chosen.thumb)
+				local found, seen = {}, { [chosen.thumb] = true }
+				for _, from in ipairs({ 1, 25 }) do
+					local got, list = pcall(bing, table.concat(words, " "), from)
+					for _, r in ipairs(got and list or {}) do
+						if not seen[r.thumb] then seen[r.thumb] = true; found[#found + 1] = r end
+					end
+				end
+				local ranked = {}
+				for k, r in ipairs(found) do
+					if id ~= gen or k > 36 then break end
+					info.Text = "Comparando estilo " .. k .. "/" .. min(36, #found)
+					local got, sig = pcall(signatureOf, r.thumb)
+					if got then r.score = styleDistance(ref, sig); ranked[#ranked + 1] = r end
+				end
+				assert(#ranked > 0, "nada")
+				table.sort(ranked, function(a, b) return a.score < b.score end)
+				while #ranked > 20 do table.remove(ranked) end
+				if id == gen then info.Text = "Mais parecidas primeiro."; show(ranked, id) end
+			end)
+			if not ok and id == gen then info.Text = "Não consegui comparar agora. Tente de novo." end
+		end)
+	end
+	button(win, "≈ Como a escolhida", UDim2.fromOffset(300, 72), UDim2.fromOffset(120, 26), C.card, function() similar() end)
 	button(win, "×", UDim2.fromOffset(392, 6), UDim2.fromOffset(28, 26), C.pink, close)
 	button(win, "Buscar", UDim2.fromOffset(336, 36), UDim2.fromOffset(84, 30), C.cyan, function() search(false) end)
 	for i, name in ipairs({ "Pinterest", "Web" }) do
@@ -2068,164 +2498,4 @@ do
 			else info.Text = "A área de transferência não tem um link." end
 		end)
 	end
-	button(win, "Mais resultados", UDim2.fromOffset(300, 276), UDim2.fromOffset(120, 28), C.card, function() search(true) end)
-	on(query.FocusLost, function(enter) if enter then search(false) end end)
-	function F.gallery()
-		panel.Visible = false; canvas.Visible = false; win.Visible = true
-		tween(sc, 0.35, { Scale = min(1, (view.Y - 16) / 312, (view.X - 16) / 432) }, Enum.EasingStyle.Back)
-	end
-end
-
----------------------------------------------------------------- seletor: círculo sobre a roda de cores do jogo
-do
-	local P, touched = {}, false
-	local function marker(tag)
-		local f = make("Frame", { BackgroundColor3 = C.cyan, BackgroundTransparency = 0.85, BorderSizePixel = 0, Active = true, Visible = false, ZIndex = 30 }, gui)
-		neon(f, 3)
-		local corner = make("UICorner", { CornerRadius = UDim.new(0, 2) }, f)
-		make("TextLabel", { Text = tag, AnchorPoint = Vector2.new(0.5, 1), Position = UDim2.new(0.5, 0, 0, -2), Size = UDim2.fromOffset(70, 14),
-			BackgroundColor3 = C.bg, TextColor3 = C.text, Font = Enum.Font.GothamBold, TextSize = 10, ZIndex = 31 }, f)
-		local h = make("TextButton", { Text = "↘", AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(1, 1), Size = UDim2.fromOffset(26, 26),
-			BackgroundColor3 = C.yellow, TextColor3 = C.ink, Font = Enum.Font.GothamBlack, TextSize = 13, ZIndex = 32 }, f)
-		round(h, 13)
-		return f, h, corner
-	end
-	local wheel, wheelH, wheelC = marker("RODA")
-	local box, boxH = marker("QUADRADO")
-	wheelC.CornerRadius = UDim.new(1, 0)
-	local function get(f)
-		local p, sz = f.AbsolutePosition, f.AbsoluteSize
-		return { x = p.X, y = p.Y, w = sz.X, h = sz.Y }
-	end
-	local function put(f, x, y, w, h)
-		local o = gui.AbsolutePosition
-		f.Position = UDim2.fromOffset(x - o.X, y - o.Y); f.Size = UDim2.fromOffset(max(w, 10), max(h, 10))
-	end
-	local function auto()
-		local w = get(wheel)
-		if P.kind == "disco" then put(box, w.x + w.w * 1.18, w.y, w.w * 0.11, w.h)
-		else put(box, w.x + w.w * 0.26, w.y + w.h * 0.26, w.w * 0.48, w.h * 0.48) end
-	end
-	local function movable(f, h, round_, after)
-		local start, resize
-		local function grab(pos)
-			start = get(f)
-			resize = Vector2.new(pos.X - start.x - start.w, pos.Y - start.y - start.h).Magnitude < 26
-		end
-		local function move(d)
-			if not resize then put(f, start.x + d.X, start.y + d.Y, start.w, start.h)
-			elseif round_ then local side = start.w + (d.X + d.Y) / 2; put(f, start.x, start.y, side, side)
-			else put(f, start.x, start.y, start.w + d.X, start.h + d.Y) end
-		end
-		drag(f, grab, move, after)
-		drag(h, grab, move, after)
-	end
-	movable(wheel, wheelH, true, function() if not touched then auto() end end)
-	movable(box, boxH, false, function() touched = true end)
-
-	local win = make("Frame", { Position = UDim2.fromOffset(8, 44), Size = UDim2.fromOffset(190, 298), BackgroundColor3 = C.bg, BorderSizePixel = 0, Visible = false, Active = true, ZIndex = 33 }, gui)
-	round(win, 14); neon(win)
-	label(win, "☰ arraste aqui para mover", UDim2.fromOffset(10, 2), UDim2.fromOffset(170, 16), C.yellow, 10)
-	label(win, "Abra as cores do jogo. Círculo na borda de fora da roda; o outro marcador no quadrado ou na barra.", UDim2.fromOffset(10, 18), UDim2.fromOffset(170, 44), C.text, 10)
-	makeMovable(win, win)
-	local kinds = {}
-	local function show(v) wheel.Visible, box.Visible, win.Visible = v, v, v end
-	local function read() P.wheel, P.box = get(wheel), get(box); S.picker = P end
-	local function setKind(k)
-		P.kind = k; touched = false; auto()
-		for name, b in pairs(kinds) do tween(b, 0.2, { BackgroundColor3 = name == k and C.pink or C.card }) end
-	end
-	local function row(i, text, color, fn) return button(win, text, UDim2.fromOffset(8, 66 + (i - 1) * 32), UDim2.fromOffset(174, 28), color, fn) end
-	kinds.anel = row(1, "Anel + quadrado", C.card, function() setKind("anel") end)
-	kinds.disco = row(2, "Disco + barra", C.card, function() setKind("disco") end)
-	row(3, "Inverter quadrado ⇆", C.card, function() P.mirror = not P.mirror; toast(P.mirror and "Cor forte à esquerda." or "Cor forte à direita.") end)
-	local function mark(key, prompt)
-		task.spawn(function()
-			show(false)
-			local shield, wait, finishTap = captureTap(prompt)
-			local at = wait(12)
-			finishTap()
-			P[key] = at and { at.X, at.Y } or nil
-			show(true)
-			toast(at and "Botão marcado." or "Nada marcado: esse passo será pulado.")
-		end)
-	end
-	row(4, "Botão que abre as cores", C.card, function() mark("open", "Toque no botão que ABRE as cores") end)
-	row(5, "Botão ✓ de confirmar", C.card, function() mark("ok", "Toque no botão que CONFIRMA a cor") end)
-	-- se o jogo mostra o código #RRGGBB, o teste confere a cor e acerta o quadrado sozinho
-	local function readHex()
-		for _, o in ipairs(LP.PlayerGui:GetDescendants()) do
-			if (o:IsA("TextLabel") or o:IsA("TextBox") or o:IsA("TextButton")) and shown(o) then
-				local r, g, b = o.Text:match("^%s*#(%x%x)(%x%x)(%x%x)%s*$")
-				if r then return { tonumber(r, 16), tonumber(g, 16), tonumber(b, 16) } end
-			end
-		end
-	end
-	row(6, "Testar: vermelho, verde, azul", C.cyan, function()
-		task.spawn(function()
-			if S.busy or S.drawing then return end
-			S.busy = true
-			read(); show(false)
-			local message = "Confira no jogo se passou por vermelho, verde e azul."
-			local ok, err = pcall(function()
-				if not S.calib then assert(calibrate(), "toque não calibrado") end
-				pickColor({ 255, 0, 0 }); task.wait(0.6)
-				local got = readHex()
-				if got and P.kind == "anel" and got[1] > 120 and got[2] > 120 then
-					P.mirror = not P.mirror
-					pickColor({ 255, 0, 0 }); task.wait(0.6)
-					got = readHex()
-				end
-				for _, c in ipairs({ { 0, 255, 0 }, { 0, 0, 255 } }) do pickColor(c); task.wait(0.8) end
-				local last = readHex()
-				if last then message = string.format("O jogo marcou #%02X%02X%02X (esperado #0000FF).", last[1], last[2], last[3]) end
-			end)
-			S.busy = false
-			show(true)
-			toast(ok and message or "Teste falhou: " .. tostring(err):gsub("^.-:%d+: ", ""))
-		end)
-	end)
-	row(7, "Pronto", C.yellow, function()
-		read(); P.ready = true; save(); show(false)
-		panel.Visible = true; canvas.Visible = true
-		S.style = "cores"
-		for k, b in pairs(chips) do tween(b, 0.2, { BackgroundColor3 = k == S.style and C.pink or C.card }) end
-		toast("Roda de cores salva. Estilo Colorido ativado.")
-		refresh()
-	end)
-	function F.picker()
-		panel.Visible = false; canvas.Visible = false
-		P = copy(S.picker); P.kind = P.kind or "anel"
-		show(true)
-		if P.wheel then
-			put(wheel, P.wheel.x, P.wheel.y, P.wheel.w, P.wheel.h); put(box, P.box.x, P.box.y, P.box.w, P.box.h); touched = true
-		else
-			put(wheel, view.X * 0.55, view.Y * 0.25, 130, 130); touched = false; auto()
-		end
-		for name, b in pairs(kinds) do b.BackgroundColor3 = name == P.kind and C.pink or C.card end
-	end
-end
-
----------------------------------------------------------------- vida útil
-on(RunService.RenderStepped, function()
-	local r = (os.clock() * 70) % 360
-	for _, g in ipairs(gradients) do g.Rotation = r end
-	view = workspace.CurrentCamera.ViewportSize
-end)
-on(UIS.WindowFocusReleased, function() S.focus = false; release() end)
-on(UIS.WindowFocused, function() S.focus = true end)
-
-env.AtelieUnload = function()
-	S.stop = true
-	release()
-	for _, c in ipairs(conns) do c:Disconnect() end
-	gui:Destroy()
-	env.AtelieUnload = nil
-end
-button(header, "×", UDim2.new(1, -38, 0, 7), UDim2.fromOffset(28, 26), C.pink, function()
-	if S.drawing then S.stop = true else env.AtelieUnload() end
-end)
-
-showTab(1)
-setOpen(true)
-task.delay(0.6, detect)
+	button(win, "Mais resultados", UDim2.fr
