@@ -769,6 +769,8 @@ local function subjectMask(img, wall, w, h)
 	return sub
 end
 
+local colorLayers
+do
 -- distância até a borda da própria região de cor (uma passada serve para todas)
 local function isoLines(which, w, h, inset, step, all, pause)
 	local d = {}
@@ -910,7 +912,7 @@ local function humanFill(inside, w, h, step, cell, margin, minLen, out)
 end
 
 -- modo colorir: tons parecidos viram um só, manchas picadas são alisadas e as regiões se sobrepõem
-local function colorLayers(img, pal, lines, ink, free, w, h, bw, cfg, pause)
+function colorLayers(img, pal, lines, ink, free, w, h, bw, cfg, pause)
 	local N = w * h
 	local which, counts, colors = {}, {}, {}
 	for k = 1, #pal do counts[k] = 0; colors[k] = pal[k] end
@@ -997,6 +999,8 @@ local function colorLayers(img, pal, lines, ink, free, w, h, bw, cfg, pause)
 	local paths = finish(lines, w, h, bw, cfg, pause)
 	if #paths > 0 then out[#out + 1] = { color = lc, paths = paths } end -- contorno por cima de tudo
 	return out
+end
+
 end
 
 -- style: "contorno" | "sombra" (arte) | "solido" | "cores"; bw = largura do pincel em pixels da imagem
@@ -1171,6 +1175,8 @@ local function rasterize(layers, w, h, size, bw, paper, pause)
 	return px, W, H
 end
 
+local encodePNG
+do
 local bxor = bit32 and bit32.bxor or load("return function(a, b) return a ~ b end")()
 local crcTable
 local function crc32(s)
@@ -1193,7 +1199,7 @@ local function crc32(s)
 end
 local function be32(v) return string.char(floor(v / 16777216) % 256, floor(v / 65536) % 256, floor(v / 256) % 256, v % 256) end
 
-local function encodePNG(px, W, H, pause)
+function encodePNG(px, W, H, pause)
 	local parts, a, b = {}, 1, 0
 	for y = 0, H - 1 do
 		breathe()
@@ -1219,6 +1225,8 @@ local function encodePNG(px, W, H, pause)
 		return out
 	end
 	return "\137PNG\r\n\26\n" .. chunk("IHDR", be32(W) .. be32(H) .. "\8\2\0\0\0") .. chunk("IDAT", table.concat(z)) .. chunk("IEND", "")
+end
+
 end
 
 local function parseBing(body)
@@ -1286,14 +1294,14 @@ local function pickerTaps(color, P)
 		return { huePoint(P, hue), svPoint() }
 	elseif P.kind == "disco" then
 		local R, f = P.wheel.w / 2, (P.off + P.dir * hue) % 1
-		return { level(P.b1, v, P.flipV),
-			{ P.wheel.x + R + math.sin(f * 2 * math.pi) * s * R * 0.96, P.wheel.y + R - math.cos(f * 2 * math.pi) * s * R * 0.96 } }
+		return { { P.wheel.x + R + math.sin(f * 2 * math.pi) * s * R * 0.96, P.wheel.y + R - math.cos(f * 2 * math.pi) * s * R * 0.96 },
+			level(P.b1, v, P.flipV) }
 	end
 	local b, f = P.box, (P.off + P.dir * hue) % 1 -- quadro: matiz num eixo, saturação no outro
 	local other = P.flipS and s or 1 - s
 	local x, y = f, other
 	if P.axis == "y" then x, y = other, f end
-	return { level(P.b1, v, P.flipV), { b.x + 2 + x * (b.w - 4), b.y + 2 + y * (b.h - 4) } }
+	return { { b.x + 2 + x * (b.w - 4), b.y + 2 + y * (b.h - 4) }, level(P.b1, v, P.flipV) }
 end
 -- dois toques (vermelho e verde) definem onde a matiz começa e para que lado anda
 local function solveHue(P, red, green)
@@ -1338,6 +1346,21 @@ local function styleDistance(a, b)
 	return d
 end
 
+local function hsv2rgb(hue, s, v)
+	local function f(n)
+		local k = (n + hue * 6) % 6
+		return 255 * (v - v * s * max(0, min(k, 4 - k, 1)))
+	end
+	return { f(5), f(3), f(1) }
+end
+-- se o jogo marcou outra cor, mira na direção contrária do erro
+local function correctAim(aim, want, got)
+	local ah, as, av = rgb2hsv(aim[1], aim[2], aim[3])
+	local wh, ws, wv = rgb2hsv(want[1], want[2], want[3])
+	local gh, gs, gv = rgb2hsv(got[1], got[2], got[3])
+	local dh = (ws > 0.12 and gs > 0.12) and ((wh - gh + 0.5) % 1 - 0.5) or 0
+	return hsv2rgb((ah + dh) % 1, clamp(as + (ws - gs), 0, 1), clamp(av + (wv - gv), 0, 1))
+end
 local function upgradePicker(P)
 	if not P.kind then return P end
 	if P.off == nil then P.off, P.dir = P.kind == "disco" and 0.25 or 0, P.kind == "disco" and -1 or 1 end
@@ -1346,8 +1369,10 @@ local function upgradePicker(P)
 	return P
 end
 
+local turboGrid, inkWall, turboLayers
+do
 -- TURBO: a imagem vira uma grade do tamanho do pincel e é pintada em zigue-zague contínuo
-local function turboGrid(img, gw, gh, pal, sub, style, sens, cfg)
+function turboGrid(img, gw, gh, pal, sub, style, sens, cfg)
 	local R, G, B, w, h = img.R, img.G, img.B, img.w, img.h
 	local near, cells, lums, dark = {}, {}, {}, {}
 	local around = integral(function(i) return lum(R[i], G[i], B[i]) end, w, h)
@@ -1390,7 +1415,7 @@ local function turboGrid(img, gw, gh, pal, sub, style, sens, cfg)
 end
 
 -- cada linha vira corridas; corridas vizinhas são emendadas num traço só, sem levantar o dedo
-local function serpentine(own, later, gw, gh, gap)
+local function serpentine(own, later, gw, gh, gap, chain)
 	local rows = {}
 	for y = 0, gh - 1 do
 		breathe()
@@ -1421,7 +1446,7 @@ local function serpentine(own, later, gw, gh, gap)
 				end
 				add(run.b, y)
 				local cur, cy, pos = run, y, run.b
-				while cy + 1 < gh do
+				while chain and cy + 1 < gh do
 					local nxt, hop, cost = nil, nil, math.huge
 					for _, r in ipairs(rows[cy + 1]) do
 						local lo, hi = max(cur.a, r.a), min(cur.b, r.b)
@@ -1450,7 +1475,7 @@ local function serpentine(own, later, gw, gh, gap)
 end
 
 -- paredes para o recorte: traço escuro ou salto de tom; o fundo não "vaza" por elas
-local function inkWall(img)
+function inkWall(img)
 	local R, G, B, w, wall = img.R, img.G, img.B, img.w, {}
 	for i = 1, w * img.h do
 		local v = lum(R[i], G[i], B[i])
@@ -1462,7 +1487,7 @@ local function inkWall(img)
 	return wall
 end
 
-local function turboLayers(img, gw, gh, style, sens, pal, sub, cfg, pause)
+function turboLayers(img, gw, gh, style, sens, pal, sub, cfg, pause)
 	local cells, lums, dark = turboGrid(img, gw, gh, style == "cores" and pal or {}, sub, style, sens, cfg)
 	local N = gw * gh
 	if pause then pause() end
@@ -1483,7 +1508,7 @@ local function turboLayers(img, gw, gh, style, sens, pal, sub, cfg, pause)
 				mask[i] = on and (not sub or cells[i] ~= nil) or false
 			end
 		end
-		return { { paths = serpentine(mask, nil, gw, gh, 0) } }
+		return { { paths = serpentine(mask, nil, gw, gh, 0, not cfg.straight) } }
 	end
 	-- tira pontinhos soltos (menos traços, pintura mais lisa)
 	for y = 1, gh - 2 do
@@ -1520,7 +1545,7 @@ local function turboLayers(img, gw, gh, style, sens, pal, sub, cfg, pause)
 	local out = {}
 	for j = #ids, 1, -1 do -- monta de trás para frente para saber o que será repintado
 		local k = ids[j]
-		local paths = serpentine(masks[k].m, later, gw, gh, 6)
+		local paths = serpentine(masks[k].m, later, gw, gh, 6, not cfg.straight)
 		table.insert(out, 1, { color = pal[k], paths = paths })
 		for i in pairs(masks[k].m) do later[i] = true end
 		if pause then pause() end
@@ -1528,9 +1553,11 @@ local function turboLayers(img, gw, gh, style, sens, pal, sub, cfg, pause)
 	if lineN > 0 then
 		local lc = { 24, 18, 24 }
 		if pal[1] and pal[1].entry then lc = pal[nearest(24, 18, 24, pal)] end
-		out[#out + 1] = { color = lc, paths = serpentine(dark, nil, gw, gh, 0) }
+		out[#out + 1] = { color = lc, paths = serpentine(dark, nil, gw, gh, 0, not cfg.straight) }
 	end
 	return out
+end
+
 end
 
 -- um ponto por quadro: freia no começo e no fim do traço e nunca corta quina
@@ -1608,6 +1635,7 @@ local function copy(t) local o = {}; for k, v in pairs(t or {}) do o[k] = v end;
 S.cfg = copy(PRESETS[S.preset])
 S.cfg.subject, S.cfg.paint = true, "Humana"
 S.cfg.turbo, S.cfg.rate, S.cfg.safety, S.fps = false, 1, 1, 60
+S.cfg.overlap, S.cfg.straight = 20, false
 local conns = {}
 local FOLDER = "atelie_autodraw"
 local canFile = writefile and readfile and isfile and makefolder and isfolder
@@ -1623,6 +1651,7 @@ elseif PRESETS[saved.preset] then S.preset = saved.preset; S.cfg = copy(PRESETS[
 if S.cfg.subject == nil then S.cfg.subject = saved.subject ~= false end
 S.cfg.paint = S.cfg.paint or saved.paint or "Humana"
 S.cfg.turbo, S.cfg.rate, S.cfg.safety = saved.turbo == true, tonumber(saved.rate) or 1, tonumber(saved.safety) or 1
+S.cfg.overlap, S.cfg.straight = tonumber(saved.overlap) or 20, saved.straight == true
 if saved.pickers and saved.pickers[tostring(game.PlaceId)] then S.picker = upgradePicker(saved.pickers[tostring(game.PlaceId)]) end
 local function save()
 	if not canFile then return end
@@ -1630,6 +1659,7 @@ local function save()
 		saved.preset, saved.custom = S.preset, S.custom
 		saved.subject, saved.paint = S.cfg.subject, S.cfg.paint
 		saved.turbo, saved.rate, saved.safety = S.cfg.turbo, S.cfg.rate, S.cfg.safety
+		saved.overlap, saved.straight = S.cfg.overlap, S.cfg.straight
 		saved.pickers = saved.pickers or {}
 		if S.picker.ready then saved.pickers[tostring(game.PlaceId)] = S.picker end
 		writefile(FOLDER .. "/config.json", HttpService:JSONEncode(saved))
@@ -2006,7 +2036,7 @@ end
 local function signature()
 	local _, _, w, h = rect()
 	local parts = { S.url, S.style, S.sens, S.brush, S.hexCount, floor(w), floor(h), #S.palette, tostring(S.hexBox), tostring(S.picker.ready) }
-	for _, k in ipairs({ "res", "smooth", "shake", "easing", "detail", "black", "fill", "shade", "denoise", "pause", "passes", "flow", "seams", "bg", "subject", "paint", "turbo", "rate", "safety" }) do
+	for _, k in ipairs({ "res", "smooth", "shake", "easing", "detail", "black", "fill", "shade", "denoise", "pause", "passes", "flow", "seams", "bg", "subject", "paint", "turbo", "rate", "safety", "overlap", "straight" }) do
 		parts[#parts + 1] = S.cfg[k]
 	end
 	for i = 1, #parts do parts[i] = tostring(parts[i]) end
@@ -2023,7 +2053,7 @@ local function prepare(forDraw)
 	local ok, err = pcall(function()
 		local _, _, w, h = rect()
 		local turbo = S.cfg.turbo
-		local side = turbo and clamp(floor(max(w, h) / (S.brush * 0.9)) * 3, 360, 720) or S.cfg.res
+		local side = turbo and clamp(floor(max(w, h) / (S.brush * (1 - S.cfg.overlap / 100))) * 3, 360, 720) or S.cfg.res
 		local got, img = pcall(loadImage, S.url, side)
 		if not got and S.fallback and S.fallbackFor == S.url then got, img = pcall(loadImage, S.fallback, side) end
 		assert(got, img)
@@ -2041,11 +2071,11 @@ local function prepare(forDraw)
 		local cell
 		if turbo then -- uma célula = uma passada do pincel
 			local scale = min(rw / img.w, rh / img.h)
-			local gw = clamp(floor(img.w * scale / (S.brush * 0.9)), 16, 360)
-			local gh = clamp(floor(img.h * scale / (S.brush * 0.9)), 16, 360)
+			local gw = clamp(floor(img.w * scale / (S.brush * (1 - S.cfg.overlap / 100))), 16, 400)
+			local gh = clamp(floor(img.h * scale / (S.brush * (1 - S.cfg.overlap / 100))), 16, 400)
 			S.layers = turboLayers(img, gw, gh, style, S.sens, pal, sub, S.cfg, breathe)
 			S.layers.noSubject = style == "cores" and S.cfg.subject and not sub
-			S.gw, S.gh, S.bw = gw, gh, 1.12
+			S.gw, S.gh, S.bw = gw, gh, 1 / (1 - S.cfg.overlap / 100)
 			cell = min(rw / gw, rh / gh)
 		else
 			cell = min(rw / img.w, rh / img.h)
@@ -2220,7 +2250,7 @@ local function testLine()
 		task.wait(0.3)
 		local yes, no = function() return true end, function() return false end
 		if S.cfg.turbo then -- bloco em zigue-zague: mostra frestas (pincel) e cantos cortados (velocidade)
-			local block, step = {}, S.brush * 0.9
+			local block, step = {}, S.brush * (1 - S.cfg.overlap / 100)
 			for row = 0, 11 do
 				local y = ry + rh * 0.4 + row * step
 				local a, b = { rx + rw * 0.3, y }, { rx + rw * 0.7, y }
@@ -2372,12 +2402,134 @@ end
 local function tap(x, y)
 	send(0, x, y); frames(3); send(1, x + 1, y); frames(2); send(2, x + 1, y); frames(8)
 end
-local function pickColor(color)
+local pickColor, findSwatch, autoAlign
+do
+-- amostra = o quadradinho do jogo que mostra a cor atual
+local function readColor(o)
+	local c = o and o.Parent and colorOf(o)
+	return c and { c.R * 255, c.G * 255, c.B * 255 }
+end
+local function middleOf(q)
+	local P, best = S.picker, nil
+	for _, name in ipairs({ "wheel", "box", "b1", "b2", "b3" }) do
+		local r = P[name]
+		if r and q[1] >= r.x - 3 and q[1] <= r.x + r.w + 3 and q[2] >= r.y - 3 and q[2] <= r.y + r.h + 3 and (not best or r.w * r.h < best.w * best.h) then best = r end
+	end
+	return best and { best.x + best.w / 2, best.y + best.h / 2 } or q
+end
+-- arrasta como um dedo: muitos seletores ignoram um toque sem movimento
+local function gesture(q, style)
+	if style == 2 then
+		send(0, q[1], q[2]); frames(3)
+		send(1, q[1] + 8, q[2] + 8); frames(2); send(1, q[1], q[2]); frames(3)
+		send(2, q[1], q[2])
+	elseif style == 3 then
+		send(0, q[1], q[2]); frames(24); send(2, q[1], q[2])
+	else
+		local m = middleOf(q)
+		send(0, m[1], m[2]); frames(3)
+		for k = 1, 8 do send(1, m[1] + (q[1] - m[1]) * k / 8, m[2] + (q[2] - m[2]) * k / 8); frames(1) end
+		frames(3); send(2, q[1], q[2])
+	end
+	frames(8)
+end
+local function tapPoints(points)
+	for _, q in ipairs(points) do gesture(q, S.gesture or 1) end
+end
+function pickColor(color)
 	local P = S.picker
 	if P.open then tap(P.open[1], P.open[2]); task.wait(0.45) end
-	for _, q in ipairs(pickerTaps(color, P)) do tap(q[1], q[2]) end
+	tapPoints(pickerTaps(color, P))
+	local matched, got = nil, nil
+	if S.swatch then
+		local aim = color
+		for attempt = 1, 4 do
+			task.wait(0.12)
+			got = readColor(S.swatch)
+			if not got then break end
+			matched = dist(got[1], got[2], got[3], color) < 4500
+			if matched or attempt == 4 then break end
+			aim = correctAim(aim, color, got)
+			tapPoints(pickerTaps(aim, P))
+		end
+	end
 	if P.ok then tap(P.ok[1], P.ok[2]); task.wait(0.35) end
+	return matched, got
 end
+
+local function snapshot()
+	local out = {}
+	local pg = LP:FindFirstChildOfClass("PlayerGui")
+	for i, o in ipairs(pg and pg:GetDescendants() or {}) do
+		if o:IsA("GuiObject") and shown(o) then
+			local c = colorOf(o)
+			if c then out[o] = { c.R * 255, c.G * 255, c.B * 255 } end
+		end
+		if i % 600 == 0 then task.wait() end
+	end
+	return out
+end
+local function insidePicker(o)
+	local P, p, sz = S.picker, o.AbsolutePosition, o.AbsoluteSize
+	local x, y = p.X + sz.X / 2, p.Y + sz.Y / 2
+	for _, name in ipairs({ "wheel", "box", "b1", "b2", "b3" }) do
+		local r = P[name]
+		if r and x >= r.x and x <= r.x + r.w and y >= r.y and y <= r.y + r.h then return true end
+	end
+	return false
+end
+-- descobre a amostra: marca vermelho e ciano e vê o que mudou fora do seletor
+function findSwatch()
+	if S.swatch and S.swatch.Parent then return true end
+	S.swatch = nil
+	for style = 1, 3 do
+		S.gesture = style
+		pickColor({ 255, 0, 0 }); task.wait(0.35)
+		local a = snapshot()
+		pickColor({ 0, 255, 255 }); task.wait(0.35)
+		local b = snapshot()
+		local best, score = nil, 0
+		for o, ca in pairs(a) do
+			local cb = b[o]
+			if cb and not insidePicker(o) then
+				local vivid = max(ca[1], ca[2], ca[3]) - min(ca[1], ca[2], ca[3]) + max(cb[1], cb[2], cb[3]) - min(cb[1], cb[2], cb[3])
+				local area = o.AbsoluteSize.X * o.AbsoluteSize.Y
+				if dist(ca[1], ca[2], ca[3], cb) > 30000 and vivid > 200 and area < 12000 and vivid / (area + 400) > score then best, score = o, vivid / (area + 400) end
+			end
+		end
+		if best then S.swatch = best; return true end
+	end
+	S.gesture = 1
+	return false
+end
+-- com a amostra, o script lê onde cada cor está e alinha a roda sozinho
+function autoAlign()
+	local P = S.picker
+	if not S.swatch or (P.kind ~= "disco" and P.kind ~= "anel") then return false end
+	local R = P.wheel.w / 2
+	local radius = R * (P.kind == "anel" and 0.91 or 0.82)
+	local hues = {}
+	if P.kind == "disco" then tapPoints({ pickerTaps({ 255, 255, 255 }, P)[2] }) end -- brilho no máximo
+	for i, f in ipairs({ 0, 0.25 }) do
+		if P.open then tap(P.open[1], P.open[2]); task.wait(0.45) end
+		tapPoints({ { P.wheel.x + R + math.sin(f * 2 * math.pi) * radius, P.wheel.y + R - math.cos(f * 2 * math.pi) * radius } })
+		if P.ok then tap(P.ok[1], P.ok[2]) end
+		task.wait(0.35)
+		local got = readColor(S.swatch)
+		if not got then return false end
+		local hue, sat = rgb2hsv(got[1], got[2], got[3])
+		if sat < 0.35 then return false end
+		hues[i] = hue
+	end
+	local turn = (hues[2] - hues[1]) % 1
+	if math.abs(turn - 0.25) > 0.13 and math.abs(turn - 0.75) > 0.13 then return false end
+	P.dir = turn < 0.5 and 1 or -1
+	P.off = (-P.dir * hues[1]) % 1
+	return true
+end
+
+end
+
 local function chooseColor(color)
 	if not color then return end
 	if color.entry then tap(color.entry.x, color.entry.y)
@@ -2386,7 +2538,16 @@ local function chooseColor(color)
 		S.hexBox.Text = string.format("#%02X%02X%02X", floor(color[1] + 0.5), floor(color[2] + 0.5), floor(color[3] + 0.5))
 		S.hexBox:ReleaseFocus(true)
 		frames(10)
-	elseif S.picker.ready then pickColor(color)
+	elseif S.picker.ready then
+		local shownPill = pill.Visible
+		pill.Visible = false
+		local matched, got = pickColor(color)
+		pill.Visible = shownPill
+		if matched then S.checked = (S.checked or 0) + 1 end
+		if matched == false and got and (S.checked or 0) == 0 then
+			error(string.format("o seletor não aceitou a cor (pedi #%02X%02X%02X, ficou #%02X%02X%02X). Abra Cores > Marcar roda e toque em Testar.",
+				floor(color[1]), floor(color[2]), floor(color[3]), floor(got[1]), floor(got[2]), floor(got[3])), 0)
+		end
 	end
 end
 
@@ -2426,6 +2587,14 @@ local function draw()
 			return true
 		end
 		task.wait(0.3)
+		S.checked = 0
+		local needsPicker = false
+		for _, L in ipairs(S.layers) do if L.color and not L.color.entry then needsPicker = true end end
+		if needsPicker and S.picker.ready and not (S.hexBox and S.hexBox.Parent) then
+			pill.Visible = false
+			if findSwatch() then autoAlign() end
+			pill.Visible = true
+		end
 		for _, L in ipairs(S.layers) do
 			if not alive() then break end
 			chooseColor(L.color)
@@ -2448,6 +2617,9 @@ local function draw()
 			end
 		end
 		status.Text = done == total and "Desenho concluído." or ("Parado em " .. done .. "/" .. total .. " traços.")
+		if needsPicker and S.picker.ready then
+			status.Text = status.Text .. (S.swatch and (" Cores conferidas: " .. S.checked .. ".") or " Não achei a amostra para conferir as cores: use Marcar amostra.")
+		end
 		if done == total then confetti() end
 	end)
 	release()
@@ -2574,7 +2746,7 @@ do
 		S.preset = name
 		local from = PRESETS[name] or S.custom or S.cfg
 		for k, v in pairs(copy(from)) do
-			if k ~= "turbo" and k ~= "rate" and k ~= "safety" and k ~= "subject" and k ~= "paint" then S.cfg[k] = v end
+			if k ~= "turbo" and k ~= "overlap" and k ~= "straight" and k ~= "rate" and k ~= "safety" and k ~= "subject" and k ~= "paint" then S.cfg[k] = v end
 		end
 		if not PRESETS[name] then S.custom = copy(S.cfg) end
 		paintAll(); redo()
@@ -2605,13 +2777,15 @@ do
 	for i, d in ipairs({ { "subject", "Colorir só o personagem" }, { "bg", "Apagar fundo" }, { "flow", "Hachura segue a forma" }, { "seams", "Detalhes claros na roupa" } }) do
 		switch(68 + i * 33, d[2], d[1], function() S.cfg[d[1]] = not S.cfg[d[1]]; custom(); redo() end)
 	end
-	label(page, "Direção da pintura", UDim2.fromOffset(0, 236), UDim2.fromOffset(268, 14))
+	switch(233, "Turbo sem falhas (mais lento)", "straight", function() S.cfg.straight = not S.cfg.straight; paintAll(); redo() end)
+	label(page, "Direção da pintura", UDim2.fromOffset(0, 269), UDim2.fromOffset(268, 14))
 	for i, name in ipairs({ "Humana", "Contorno", "Diagonal" }) do
-		dirs[name] = button(page, name, UDim2.fromOffset((i - 1) * 90, 252), UDim2.fromOffset(86, 28), C.card, function() S.cfg.paint = name; custom(); redo() end)
+		dirs[name] = button(page, name, UDim2.fromOffset((i - 1) * 90, 285), UDim2.fromOffset(86, 28), C.card, function() S.cfg.paint = name; custom(); redo() end)
 	end
-	local y = 290
+	local y = 323
 	for _, d in ipairs({
 		{ "rate", "Turbo: movimentos por quadro", 1, 6, true }, { "safety", "Turbo: folga entre traços", 1, 4, true },
+		{ "overlap", "Turbo: sobrepor linhas (%)", 0, 50, true },
 		{ "res", "Resolução da imagem (px)", 320, 900 }, { "smooth", "Suavização das curvas", 0, 100 },
 		{ "shake", "Tremor de mão humana", 0, 100 }, { "easing", "Ritmo natural (freia nas pontas)", 0, 100 },
 		{ "detail", "Ignorar riscos pequenos", 1, 10 }, { "black", "Corte do preto", 60, 180 },
@@ -2903,6 +3077,7 @@ do
 		for name, b in pairs(kindButtons) do tween(b, 0.2, { BackgroundColor3 = name == P.kind and C.pink or C.card }) end
 	end
 	local function setKind(k)
+		S.swatch = nil
 		P = { kind = k, off = k == "disco" and 0.25 or 0, dir = k == "disco" and -1 or 1, open = P.open, ok = P.ok }
 		markers(true); place(); refreshKinds(); paintDots()
 	end
@@ -2952,7 +3127,21 @@ do
 	btn(294, 90, 50, "⇆", C.card, function() P.dir = -P.dir; paintDots() end)
 	btn(184, 124, 78, "Saturação", C.card, function() P.flipS = not P.flipS; paintDots(); toast("Saturação invertida.") end)
 	btn(266, 124, 78, "Brilho", C.card, function() P.flipV = not P.flipV; toast("Brilho invertido.") end)
-	label(win, "Botões do jogo (se as cores abrem em janela)", UDim2.fromOffset(184, 160), UDim2.fromOffset(160, 28), C.dim, 10)
+	btn(184, 158, 160, "👁 Marcar amostra de cor", C.card, function()
+		task.spawn(function()
+			read(); show(false)
+			local at = capture("Toque no quadradinho que mostra a cor ATUAL do jogo")
+			local found
+			if at then
+				for _, o in ipairs(LP.PlayerGui:GetGuiObjectsAtPosition(at[1], at[2])) do
+					if colorOf(o) then found = o; break end
+				end
+			end
+			S.swatch = found
+			show(true)
+			toast(found and "Amostra marcada: agora o script confere cada cor." or "Não li cor nesse ponto.")
+		end)
+	end)
 	local function mark(key, prompt)
 		task.spawn(function()
 			read(); show(false)
@@ -2963,36 +3152,33 @@ do
 	end
 	btn(184, 192, 78, "Abrir", C.card, function() mark("open", "Toque no botão que ABRE as cores") end)
 	btn(266, 192, 78, "Confirmar ✓", C.card, function() mark("ok", "Toque no botão que CONFIRMA a cor") end)
-	-- se o jogo mostra o código #RRGGBB, o teste confere a cor
-	local function readHex()
-		for _, o in ipairs(LP.PlayerGui:GetDescendants()) do
-			if (o:IsA("TextLabel") or o:IsA("TextBox") or o:IsA("TextButton")) and shown(o) then
-				local r, g, b = o.Text:match("^%s*#(%x%x)(%x%x)(%x%x)%s*$")
-				if r then return { tonumber(r, 16), tonumber(g, 16), tonumber(b, 16) } end
-			end
-		end
-	end
-	button(win, "Testar R·G·B", UDim2.fromOffset(12, 240), UDim2.fromOffset(160, 36), C.card, function()
+	button(win, "Testar e alinhar", UDim2.fromOffset(12, 240), UDim2.fromOffset(160, 36), C.cyan, function()
 		task.spawn(function()
 			if S.busy or S.drawing then return end
 			S.busy = true
 			read(); show(false)
-			local message = "Confira no jogo se passou por vermelho, verde e azul."
+			local message
 			local ok, err = pcall(function()
 				if not S.calib then assert(calibrate(), "toque não calibrado") end
-				pickColor({ 255, 0, 0 }); task.wait(0.6)
-				local got = readHex()
-				if got and (P.kind == "anel" or P.kind == "svbarra") and got[1] > 120 and got[2] > 120 then
-					P.flipS = not P.flipS
-					pickColor({ 255, 0, 0 }); task.wait(0.6)
+				S.swatch = S.swatch and S.swatch.Parent and S.swatch or nil
+				if not findSwatch() then
+					message = "Não vi a cor mudar. Ajuste os marcadores ou use Marcar amostra."
+					return
 				end
-				for _, c in ipairs({ { 0, 255, 0 }, { 0, 0, 255 } }) do pickColor(c); task.wait(0.8) end
-				local last = readHex()
-				if last then message = string.format("O jogo marcou #%02X%02X%02X (esperado #0000FF).", last[1], last[2], last[3]) end
+				local aligned = autoAlign()
+				local parts = {}
+				for _, c in ipairs({ { "verm.", { 255, 0, 0 } }, { "verde", { 0, 255, 0 } }, { "azul", { 0, 0, 255 } } }) do
+					local matched = pickColor(c[2])
+					parts[#parts + 1] = c[1] .. (matched and " ✓" or " ✗")
+				end
+				paintDots()
+				message = (aligned and "Alinhado sozinho. " or "") .. table.concat(parts, "  ")
 			end)
 			S.busy = false
 			show(true)
-			toast(ok and message or "Teste falhou: " .. tostring(err):gsub("^.-:%d+: ", ""))
+			message = ok and message or "Teste falhou: " .. tostring(err):gsub("^.-:%d+: ", "")
+			status.Text = message
+			toast(message)
 		end)
 	end)
 	button(win, "Salvar e usar", UDim2.fromOffset(184, 240), UDim2.fromOffset(160, 36), C.yellow, function()
