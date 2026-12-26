@@ -219,10 +219,10 @@ local function nearest(r, g, b, pal)
 	return best
 end
 
-local function kmeans(img, k, pause)
+local function kmeans(img, k, pause, mask)
 	local list = {}
 	for i = 1, img.w * img.h, max(1, floor(img.w * img.h / 40000)) do
-		if min(img.R[i], img.G[i], img.B[i]) <= 238 then list[#list + 1] = { img.R[i], img.G[i], img.B[i] } end
+		if min(img.R[i], img.G[i], img.B[i]) <= 238 and (not mask or mask[i]) and max(img.R[i], img.G[i], img.B[i]) >= 52 then list[#list + 1] = { img.R[i], img.G[i], img.B[i] } end
 	end
 	if #list == 0 then return {} end
 	table.sort(list, function(a, b) return lum(a[1], a[2], a[3]) < lum(b[1], b[2], b[3]) end)
@@ -691,11 +691,13 @@ local function isWhite(r, g, b) return min(r, g, b) > 238 end
 -- separa o personagem: o fundo é o que se parece com a borda e está ligado a ela
 local function subjectMask(img, wall, w, h)
 	local R, G, B = img.R, img.G, img.B
+	-- o fundo é aprendido só no topo e na metade de cima das laterais: o personagem costuma encostar embaixo
 	local m, groups, total = max(2, floor(min(w, h) * 0.02)), {}, 0
-	for y = 0, h - 1, 2 do
+	local corner = max(4, floor(min(w, h) * 0.08))
+	for y = 0, floor(h * 0.45), 2 do
 		breathe()
 		for x = 0, w - 1, 2 do
-			if x < m or y < m or x >= w - m or y >= h - m then
+			if y < m or x < m or x >= w - m then
 				local i, hit = y * w + x + 1, nil
 				for _, g in ipairs(groups) do
 					if (R[i]-g[1])^2 + (G[i]-g[2])^2 + (B[i]-g[3])^2 < 900 then hit = g; break end
@@ -703,13 +705,15 @@ local function subjectMask(img, wall, w, h)
 				if hit then
 					local n = hit[4] + 1
 					hit[1], hit[2], hit[3], hit[4] = hit[1] + (R[i]-hit[1])/n, hit[2] + (G[i]-hit[2])/n, hit[3] + (B[i]-hit[3])/n, n
-				else groups[#groups + 1] = { R[i], G[i], B[i], 1 } end
+				else hit = { R[i], G[i], B[i], 1 }; groups[#groups + 1] = hit end
+				if y < corner and (x < corner or x >= w - corner) then hit.corner = true end
 				total = total + 1
 			end
 		end
 	end
 	local keep = {}
-	for _, g in ipairs(groups) do if g[4] >= total * 0.06 then keep[#keep + 1] = g end end
+	for _, g in ipairs(groups) do if g.corner and g[4] >= total * 0.15 then keep[#keep + 1] = g end end
+	if #keep == 0 then return nil end
 	local function near(i, t)
 		for _, g in ipairs(keep) do
 			if (R[i]-g[1])^2 + (G[i]-g[2])^2 + (B[i]-g[3])^2 < t * t then return true end
@@ -720,7 +724,7 @@ local function subjectMask(img, wall, w, h)
 	local function push(i, from)
 		if bg[i] or wall[i] then return end
 		-- cor da borda, ou degradê suave continuando o fundo
-		if near(i, 34) or (from and (R[i]-R[from])^2 + (G[i]-G[from])^2 + (B[i]-B[from])^2 < 40 and near(i, 90)) then
+		if near(i, 30) or (from and (R[i]-R[from])^2 + (G[i]-G[from])^2 + (B[i]-B[from])^2 < 40 and near(i, 90)) then
 			bg[i] = true; queue[#queue + 1] = i
 		end
 	end
@@ -854,6 +858,7 @@ local function humanFill(inside, w, h, step, cell, margin, minLen, out)
 		end
 		local amp, len = step * 1.3, cell * 0.3
 		local v, flip = v0 - amp + step / 2, false
+		local open_ = {} -- traços deste remendo que ainda podem continuar (rabisco sem levantar o dedo)
 		while v <= v1 + amp do
 			breathe()
 			local segs, seg, lastPt, since = {}, nil, nil, 0
@@ -881,7 +886,21 @@ local function humanFill(inside, w, h, step, cell, margin, minLen, out)
 						for k = #g, 1, -1 do r[#r + 1] = g[k] end
 						g = r
 					end
-					out[#out + 1] = g
+					local joined = false
+					for k = #open_, max(1, #open_ - 4), -1 do
+						local e = open_[k][#open_[k]]
+						local mx, my = floor((e[1] + g[1][1]) / 2 + 0.5), floor((e[2] + g[1][2]) / 2 + 0.5)
+						if (e[1] - g[1][1]) ^ 2 + (e[2] - g[1][2]) ^ 2 <= (step * 3) ^ 2 and p.set[my * w + mx + 1] then
+							for _, q in ipairs(g) do open_[k][#open_[k] + 1] = q end
+							joined = true
+							break
+						end
+					end
+					if not joined then
+						local own = {}
+						for i2, q in ipairs(g) do own[i2] = q end
+						out[#out + 1] = own; open_[#open_ + 1] = own
+					end
 				end
 			end
 			flip = not flip
@@ -1327,6 +1346,193 @@ local function upgradePicker(P)
 	return P
 end
 
+-- TURBO: a imagem vira uma grade do tamanho do pincel e é pintada em zigue-zague contínuo
+local function turboGrid(img, gw, gh, pal, sub, style, sens, cfg)
+	local R, G, B, w, h = img.R, img.G, img.B, img.w, img.h
+	local near, cells, lums, dark = {}, {}, {}, {}
+	local around = integral(function(i) return lum(R[i], G[i], B[i]) end, w, h)
+	local reach = max(3, floor(max(w, h) / 90))
+	for gy = 0, gh - 1 do
+		breathe()
+		local y0, y1 = floor(gy * h / gh), max(floor(gy * h / gh), floor((gy + 1) * h / gh) - 1)
+		for gx = 0, gw - 1 do
+			local x0, x1 = floor(gx * w / gw), max(floor(gx * w / gw), floor((gx + 1) * w / gw) - 1)
+			local n, ink, inside, L, votes, best, bn = 0, 0, 0, 0, {}, 0, 0
+			for y = y0, y1 do
+				for x = x0, x1 do
+					local i = y * w + x + 1
+					n = n + 1
+					local r, g, b = R[i], G[i], B[i]
+					L = L + lum(r, g, b)
+					if not sub or sub[i] then inside = inside + 1 end
+					local line = max(r, g, b) < 52
+					if not line and max(r, g, b) < 150 then -- traço fino: bem mais escuro que o entorno
+						local s, a = around(x, y, reach)
+						line = s / a - lum(r, g, b) > 45
+					end
+					if line then ink = ink + 1
+					elseif #pal > 0 then
+						local k = near[i]
+						if not k then k = min(r, g, b) > 238 and 0 or nearest(r, g, b, pal); near[i] = k end
+						votes[k] = (votes[k] or 0) + 1
+						if votes[k] > bn then best, bn = k, votes[k] end
+					end
+				end
+			end
+			local c = gy * gw + gx + 1
+			lums[c] = L / n
+			local shown = inside * 2 >= n
+			dark[c] = shown and ink >= n * 0.25 -- linha fina preta tem prioridade, senão some
+			cells[c] = shown and best or 0
+		end
+	end
+	return cells, lums, dark
+end
+
+-- cada linha vira corridas; corridas vizinhas são emendadas num traço só, sem levantar o dedo
+local function serpentine(own, later, gw, gh, gap)
+	local rows = {}
+	for y = 0, gh - 1 do
+		breathe()
+		local list, a, b = {}, nil, nil
+		for x = 0, gw do
+			local c = y * gw + x + 1
+			local mine = x < gw and own[c]
+			local pass = x < gw and (mine or (later and later[c])) -- será repintado depois
+			if mine then
+				if a and x - b > gap + 1 then list[#list + 1] = { a = a, b = b }; a = nil end
+				a = a or x; b = x
+			elseif not pass and a then
+				list[#list + 1] = { a = a, b = b }; a = nil
+			end
+		end
+		rows[y] = list
+	end
+	local paths = {}
+	for y = 0, gh - 1 do
+		breathe()
+		for _, run in ipairs(rows[y]) do
+			if not run.used then
+				run.used = true
+				local path = { { run.a, y } }
+				local function add(x, yy)
+					local last = path[#path]
+					if last[1] ~= x or last[2] ~= yy then path[#path + 1] = { x, yy } end
+				end
+				add(run.b, y)
+				local cur, cy, pos = run, y, run.b
+				while cy + 1 < gh do
+					local nxt, hop, cost = nil, nil, math.huge
+					for _, r in ipairs(rows[cy + 1]) do
+						local lo, hi = max(cur.a, r.a), min(cur.b, r.b)
+						if not r.used and lo <= hi then
+							local x = clamp(pos, lo, hi)
+							if abs(x - pos) < cost then nxt, hop, cost = r, x, abs(x - pos) end
+						end
+					end
+					if not nxt then break end
+					nxt.used = true
+					add(hop, cy)
+					cy = cy + 1
+					add(hop, cy)
+					if hop - nxt.a < nxt.b - hop then add(nxt.a, cy); add(nxt.b, cy); pos = nxt.b
+					else add(nxt.b, cy); add(nxt.a, cy); pos = nxt.a end
+					cur = nxt
+				end
+				if #path == 1 then -- ponto isolado: risquinho mínimo
+					path = { { path[1][1] - 0.2, path[1][2] }, { path[1][1] + 0.2, path[1][2] } }
+				end
+				paths[#paths + 1] = path
+			end
+		end
+	end
+	return paths
+end
+
+-- paredes para o recorte: traço escuro ou salto de tom; o fundo não "vaza" por elas
+local function inkWall(img)
+	local R, G, B, w, wall = img.R, img.G, img.B, img.w, {}
+	for i = 1, w * img.h do
+		local v = lum(R[i], G[i], B[i])
+		local right = i % w ~= 0 and abs(v - lum(R[i+1], G[i+1], B[i+1])) > 22
+		local down = R[i+w] and abs(v - lum(R[i+w], G[i+w], B[i+w])) > 22
+		wall[i] = max(R[i], G[i], B[i]) < 90 or right or down or false
+		if i % 4096 == 0 then breathe() end
+	end
+	return wall
+end
+
+local function turboLayers(img, gw, gh, style, sens, pal, sub, cfg, pause)
+	local cells, lums, dark = turboGrid(img, gw, gh, style == "cores" and pal or {}, sub, style, sens, cfg)
+	local N = gw * gh
+	if pause then pause() end
+	if style ~= "cores" then
+		local sum = integral(function(i) return lums[i] end, gw, gh)
+		local mask, C = {}, max(8, 26 - (sens - 50) * 0.3)
+		for y = 0, gh - 1 do
+			breathe()
+			for x = 0, gw - 1 do
+				local i = y * gw + x + 1
+				local v = lums[i]
+				local s, a = sum(x, y, 3)
+				local on = dark[i] or (v < 225 and s / a - v > C)
+				if style == "solido" then on = v < 128 + (sens - 50) * 2
+				elseif style == "sombra" then -- preto cheio; meio-tom em listras longas
+					on = on or v < cfg.black or (v < 150 and y % 2 == 0) or (v < 205 and cfg.shade > 0 and y % 3 == 0)
+				end
+				mask[i] = on and (not sub or cells[i] ~= nil) or false
+			end
+		end
+		return { { paths = serpentine(mask, nil, gw, gh, 0) } }
+	end
+	-- tira pontinhos soltos (menos traços, pintura mais lisa)
+	for y = 1, gh - 2 do
+		breathe()
+		for x = 1, gw - 2 do
+			local i = y * gw + x + 1
+			local k = cells[i]
+			if not dark[i] and cells[i-1] ~= k and cells[i+1] ~= k and cells[i-gw] ~= k and cells[i+gw] ~= k then
+				local tally, best, bn = {}, k, 0
+				for _, o in ipairs({ -gw - 1, -gw, -gw + 1, -1, 1, gw - 1, gw, gw + 1 }) do
+					local v = cells[i + o]
+					tally[v] = (tally[v] or 0) + 1
+					if tally[v] > bn then best, bn = v, tally[v] end
+				end
+				if bn >= 4 then cells[i] = best end
+			end
+		end
+	end
+	local masks, ids = {}, {}
+	for k = 1, #pal do masks[k] = { n = 0, m = {} } end
+	for i = 1, N do
+		local k = cells[i]
+		if k > 0 and not dark[i] then masks[k].m[i] = true; masks[k].n = masks[k].n + 1 end
+	end
+	for k = 1, #pal do
+		local c = pal[k]
+		if masks[k].n > 0 and not isWhite(c[1], c[2], c[3]) then ids[#ids + 1] = k end
+	end
+	table.sort(ids, function(a, b) return masks[a].n > masks[b].n end) -- maior área primeiro
+	local lineN = 0
+	for i = 1, N do if dark[i] then lineN = lineN + 1 end end
+	local later = {}
+	for i = 1, N do later[i] = dark[i] or false end
+	local out = {}
+	for j = #ids, 1, -1 do -- monta de trás para frente para saber o que será repintado
+		local k = ids[j]
+		local paths = serpentine(masks[k].m, later, gw, gh, 6)
+		table.insert(out, 1, { color = pal[k], paths = paths })
+		for i in pairs(masks[k].m) do later[i] = true end
+		if pause then pause() end
+	end
+	if lineN > 0 then
+		local lc = { 24, 18, 24 }
+		if pal[1] and pal[1].entry then lc = pal[nearest(24, 18, 24, pal)] end
+		out[#out + 1] = { color = lc, paths = serpentine(dark, nil, gw, gh, 0) }
+	end
+	return out
+end
+
 -- um ponto por quadro: freia no começo e no fim do traço e nunca corta quina
 local function resample(points, speed, easing)
 	local total, lens = 0, {}
@@ -1401,6 +1607,7 @@ local PRESETS = {
 local function copy(t) local o = {}; for k, v in pairs(t or {}) do o[k] = v end; return o end
 S.cfg = copy(PRESETS[S.preset])
 S.cfg.subject, S.cfg.paint = true, "Humana"
+S.cfg.turbo, S.cfg.rate, S.cfg.safety, S.fps = false, 1, 1, 60
 local conns = {}
 local FOLDER = "atelie_autodraw"
 local canFile = writefile and readfile and isfile and makefolder and isfolder
@@ -1415,12 +1622,14 @@ if saved.preset == "Personalizado" and S.custom then S.preset = saved.preset; fo
 elseif PRESETS[saved.preset] then S.preset = saved.preset; S.cfg = copy(PRESETS[saved.preset]) end
 if S.cfg.subject == nil then S.cfg.subject = saved.subject ~= false end
 S.cfg.paint = S.cfg.paint or saved.paint or "Humana"
+S.cfg.turbo, S.cfg.rate, S.cfg.safety = saved.turbo == true, tonumber(saved.rate) or 1, tonumber(saved.safety) or 1
 if saved.pickers and saved.pickers[tostring(game.PlaceId)] then S.picker = upgradePicker(saved.pickers[tostring(game.PlaceId)]) end
 local function save()
 	if not canFile then return end
 	pcall(function()
 		saved.preset, saved.custom = S.preset, S.custom
 		saved.subject, saved.paint = S.cfg.subject, S.cfg.paint
+		saved.turbo, saved.rate, saved.safety = S.cfg.turbo, S.cfg.rate, S.cfg.safety
 		saved.pickers = saved.pickers or {}
 		if S.picker.ready then saved.pickers[tostring(game.PlaceId)] = S.picker end
 		writefile(FOLDER .. "/config.json", HttpService:JSONEncode(saved))
@@ -1500,7 +1709,7 @@ local function label(parentObj, text, pos, size, color, textSize)
 		Font = Enum.Font.Gotham, TextSize = textSize or 11, TextXAlignment = Enum.TextXAlignment.Left, TextWrapped = true }, parentObj)
 end
 
-local function slider(parentObj, y, name, lo, hi, key, fn, tbl, done)
+local function slider(parentObj, y, name, lo, hi, key, fn, tbl, done, step)
 	local t = label(parentObj, "", UDim2.fromOffset(0, y), UDim2.new(1, -8, 0, 14))
 	local hit = make("TextButton", { Text = "", BackgroundTransparency = 1, Position = UDim2.fromOffset(0, y + 14), Size = UDim2.new(1, -8, 0, 22) }, parentObj)
 	local track = make("Frame", { Position = UDim2.new(0, 8, 0.5, -3), Size = UDim2.new(1, -16, 0, 6), BackgroundColor3 = C.card, BorderSizePixel = 0 }, hit)
@@ -1517,7 +1726,7 @@ local function slider(parentObj, y, name, lo, hi, key, fn, tbl, done)
 	end
 	local function set(pos)
 		local a = clamp((pos.X - track.AbsolutePosition.X) / max(track.AbsoluteSize.X, 1), 0, 1)
-		local v = floor(lo + (hi - lo) * a + 0.5)
+		local v = floor((lo + (hi - lo) * a) / (step or 1) + 0.5) * (step or 1)
 		if v == (tbl or S)[key] then return end
 		;(tbl or S)[key] = v
 		paint()
@@ -1709,7 +1918,6 @@ for i, name in ipairs({ "Imagem", "Tela", "Cores", "Ajustes" }) do
 	pages[i] = make(i == 4 and "ScrollingFrame" or "Frame", { Size = UDim2.new(1, -24, 0, 176), BackgroundTransparency = 1, BorderSizePixel = 0 }, panel)
 end
 pages[4].ScrollBarThickness = 3
-pages[4].CanvasSize = UDim2.fromOffset(0, 692)
 
 local status = label(panel, "Cole um link e toque em Carregar.", UDim2.fromOffset(12, 258), UDim2.new(1, -24, 0, 26))
 local bar = make("Frame", { Position = UDim2.fromOffset(12, 286), Size = UDim2.new(1, -24, 0, 4), BackgroundColor3 = C.card, BorderSizePixel = 0 }, panel)
@@ -1798,7 +2006,7 @@ end
 local function signature()
 	local _, _, w, h = rect()
 	local parts = { S.url, S.style, S.sens, S.brush, S.hexCount, floor(w), floor(h), #S.palette, tostring(S.hexBox), tostring(S.picker.ready) }
-	for _, k in ipairs({ "res", "smooth", "shake", "easing", "detail", "black", "fill", "shade", "denoise", "pause", "passes", "flow", "seams", "bg", "subject", "paint" }) do
+	for _, k in ipairs({ "res", "smooth", "shake", "easing", "detail", "black", "fill", "shade", "denoise", "pause", "passes", "flow", "seams", "bg", "subject", "paint", "turbo", "rate", "safety" }) do
 		parts[#parts + 1] = S.cfg[k]
 	end
 	for i = 1, #parts do parts[i] = tostring(parts[i]) end
@@ -1814,37 +2022,55 @@ local function prepare(forDraw)
 	barFill.Size = UDim2.fromScale(0.15, 1)
 	local ok, err = pcall(function()
 		local _, _, w, h = rect()
-		local side = S.cfg.res
+		local turbo = S.cfg.turbo
+		local side = turbo and clamp(floor(max(w, h) / (S.brush * 0.9)) * 3, 360, 720) or S.cfg.res
 		local got, img = pcall(loadImage, S.url, side)
 		if not got and S.fallback and S.fallbackFor == S.url then got, img = pcall(loadImage, S.fallback, side) end
 		assert(got, img)
 		S.original = img.png
 		tween(barFill, 0.3, { Size = UDim2.fromScale(0.6, 1) })
-		local style, pal = S.style, {}
+		status.Text = "Desenhando as linhas na memória..."
+		local style, pal, sub = S.style, {}, nil
 		if style == "cores" then
-			if (S.hexBox and S.hexBox.Parent) or S.picker.ready then pal = kmeans(img, S.hexCount, task.wait)
+			if turbo and S.cfg.subject then sub = subjectMask(img, inkWall(img), img.w, img.h) end
+			if (S.hexBox and S.hexBox.Parent) or S.picker.ready then pal = kmeans(img, S.hexCount, task.wait, sub)
 			elseif #S.palette >= 2 then for i, p in ipairs(S.palette) do pal[i] = p.rgb; pal[i].entry = p end
 			else style = "sombra"; toast("Sem cores calibradas: usando sombra em preto e branco.") end
 		end
-		status.Text = "Desenhando as linhas na memória..."
 		local _, _, rw, rh = rect()
-		local cell = min(rw / img.w, rh / img.h)
-		S.bw = max(1, S.brush / cell)
-		S.layers = buildLayers(img, style, S.sens, pal, S.bw, task.wait, S.cfg)
-		S.gw, S.gh = img.w, img.h
+		local cell
+		if turbo then -- uma célula = uma passada do pincel
+			local scale = min(rw / img.w, rh / img.h)
+			local gw = clamp(floor(img.w * scale / (S.brush * 0.9)), 16, 360)
+			local gh = clamp(floor(img.h * scale / (S.brush * 0.9)), 16, 360)
+			S.layers = turboLayers(img, gw, gh, style, S.sens, pal, sub, S.cfg, breathe)
+			S.layers.noSubject = style == "cores" and S.cfg.subject and not sub
+			S.gw, S.gh, S.bw = gw, gh, 1.12
+			cell = min(rw / gw, rh / gh)
+		else
+			cell = min(rw / img.w, rh / img.h)
+			S.bw = max(1, S.brush / cell)
+			S.layers = buildLayers(img, style, S.sens, pal, S.bw, task.wait, S.cfg)
+			S.gw, S.gh = img.w, img.h
+		end
 		local seconds, strokes = 0, 0
+		local fps = max(20, S.fps)
 		for _, L in ipairs(S.layers) do
 			for _, p in ipairs(L.paths) do
 				strokes = strokes + 1
-				local frameCount = 0
-				for i = 2, #p do frameCount = frameCount + math.ceil(max(abs(p[i][1]-p[i-1][1]), abs(p[i][2]-p[i-1][2])) * cell / S.speed) end
-				seconds = seconds + (0.13 + S.cfg.pause / 1000 + max(3, frameCount) / 60) * S.cfg.passes
+				local moves = 0
+				for i = 2, #p do
+					local d = max(abs(p[i][1] - p[i-1][1]), abs(p[i][2] - p[i-1][2])) * cell
+					moves = moves + max(1, math.ceil(d / (turbo and 48 or S.speed)))
+				end
+				if turbo then seconds = seconds + (2 * S.cfg.safety + 1 + moves / S.cfg.rate) / fps
+				else seconds = seconds + (0.11 + S.cfg.pause / 1000 + max(3, moves) / fps) * S.cfg.passes end
 			end
 		end
 		if S.layers.noSubject then toast("Não separei o personagem do fundo; vou pintar tudo.") end
 		assert(strokes > 0, "nada para desenhar; mude o estilo ou a sensibilidade")
 		local eta = math.ceil(seconds)
-		status.Text = string.format("%dx%d, %d traços, cerca de %d:%02d", img.w, img.h, strokes, floor(eta / 60), eta % 60)
+		status.Text = string.format("%s%dx%d · %d traços · ~%d:%02d", turbo and "⚡ " or "", S.gw, S.gh, strokes, floor(eta / 60), eta % 60)
 	end)
 	barFill.Size = UDim2.fromScale(ok and 1 or 0, 1)
 	S.busy = false
@@ -1959,6 +2185,24 @@ local function swipe(points, alive, hold)
 	task.wait(0.06); release(); task.wait(S.cfg.pause / 1000)
 end
 
+-- turbo: vai direto de quina em quina, sem esperas; o jogo liga os pontos
+local function turboSwipe(points, alive, hold)
+	local gap, sent = S.cfg.safety, 0
+	send(0, points[1][1], points[1][2]); frames(gap)
+	for i = 2, #points do
+		local tx, ty, fx, fy = points[i][1], points[i][2], points[i-1][1], points[i-1][2]
+		local steps = max(1, math.ceil(max(abs(tx - fx), abs(ty - fy)) / 48))
+		for k = 1, steps do
+			if hold() then send(0, lastX, lastY); frames(gap) end
+			if not alive() then release(); return end
+			send(1, fx + (tx - fx) * k / steps, fy + (ty - fy) * k / steps)
+			sent = sent + 1
+			if sent % S.cfg.rate == 0 then frames(1) end
+		end
+	end
+	frames(gap); release(); frames(1)
+end
+
 local function clearPreview() renderId = renderId + 1; preview:ClearAllChildren() end
 
 -- botão Calibrar: risca uma linha de teste; tocar de novo passa para o próximo método
@@ -1974,8 +2218,21 @@ local function testLine()
 		elseif not calibrate() then return end
 		clearPreview()
 		task.wait(0.3)
-		swipe({ { rx + rw * 0.2, ry + rh * 0.3 }, { rx + rw * 0.8, ry + rh * 0.7 } }, function() return true end, function() return false end)
-		toast("Método " .. S.calib.kind .. ". Apareceu um risco? Se não, toque em Calibrar de novo.")
+		local yes, no = function() return true end, function() return false end
+		if S.cfg.turbo then -- bloco em zigue-zague: mostra frestas (pincel) e cantos cortados (velocidade)
+			local block, step = {}, S.brush * 0.9
+			for row = 0, 11 do
+				local y = ry + rh * 0.4 + row * step
+				local a, b = { rx + rw * 0.3, y }, { rx + rw * 0.7, y }
+				if row % 2 == 1 then a, b = b, a end
+				block[#block + 1] = a; block[#block + 1] = b
+			end
+			turboSwipe(block, yes, no)
+			toast("Bloco cheio e reto = ok. Com frestas, diminua a Espessura.")
+		else
+			swipe({ { rx + rw * 0.2, ry + rh * 0.3 }, { rx + rw * 0.8, ry + rh * 0.7 } }, yes, no)
+			toast("Método " .. S.calib.kind .. ". Apareceu um risco? Se não, toque em Calibrar de novo.")
+		end
 	end)
 	release()
 	panel.Visible = true; canvas.Visible = true
@@ -2088,7 +2345,7 @@ end
 ---------------------------------------------------------------- desenhar
 local pill = make("Frame", { Size = UDim2.fromOffset(170, 40), BackgroundColor3 = C.bg, BorderSizePixel = 0, Visible = false }, gui)
 round(pill, 20); neon(pill)
-local pct = label(pill, "0%", UDim2.fromOffset(16, 0), UDim2.fromOffset(60, 40), C.text, 14)
+local pct = label(pill, "0%", UDim2.fromOffset(16, 0), UDim2.fromOffset(64, 40), C.text, 11)
 local pauseBtn = button(pill, "II", UDim2.fromOffset(84, 6), UDim2.fromOffset(34, 28), C.card, function() S.paused = not S.paused end)
 button(pill, "■", UDim2.fromOffset(124, 6), UDim2.fromOffset(34, 28), C.pink, function() S.stop = true end)
 
@@ -2133,38 +2390,6 @@ local function chooseColor(color)
 	end
 end
 
--- só o nosso botãozinho de pausa é desviado; botões do jogo não cortam mais o desenho
-local function blockedRects()
-	local p, s = pill.AbsolutePosition, pill.AbsoluteSize
-	return { { p.X - 4, p.Y - 4, p.X + s.X + 4, p.Y + s.Y + 4 } }
-end
-local function clip(points, blocked)
-	local runs, run, cut = {}, {}, false
-	local function free(x, y)
-		if y < 2 then return false end -- barra do topo do Roblox
-		for _, r in ipairs(blocked) do
-			if x >= r[1] and x <= r[3] and y >= r[2] and y <= r[4] then return false end
-		end
-		return true
-	end
-	local function close()
-		if #run > 1 then runs[#runs + 1] = run end
-		run = {}
-	end
-	for i = 1, #points do
-		local a, b = points[max(1, i - 1)], points[i]
-		local n = max(1, math.ceil(max(abs(b[1]-a[1]), abs(b[2]-a[2])) / 4))
-		for k = 1, n do
-			local x, y = a[1] + (b[1]-a[1]) * k / n, a[2] + (b[2]-a[2]) * k / n
-			if free(x, y) then run[#run + 1] = { x, y } else cut = true; close() end
-			if i == 1 then break end
-		end
-	end
-	close()
-	if not cut then return { points }, false end
-	return runs, true
-end
-
 local function draw()
 	if S.drawing or S.busy then return end
 	if not prepare(true) then return end
@@ -2189,7 +2414,7 @@ local function draw()
 		local cell = min(rw / S.gw, rh / S.gh)
 		local ox, oy = rx + (rw - S.gw * cell) / 2, ry + (rh - S.gh * cell) / 2
 		local function screen(p) return ox + (p[1] + 0.5) * cell, oy + (p[2] + 0.5) * cell end
-		local total, done, skipped = 0, 0, 0
+		local total, done, started = 0, 0, os.clock()
 		for _, L in ipairs(S.layers) do total = total + #L.paths end
 		local function alive() return not S.stop and LP.Character == character end
 		local function hold() -- true se precisou soltar (pausa ou app em segundo plano)
@@ -2201,7 +2426,6 @@ local function draw()
 			return true
 		end
 		task.wait(0.3)
-		local blocked = blockedRects()
 		for _, L in ipairs(S.layers) do
 			if not alive() then break end
 			chooseColor(L.color)
@@ -2210,20 +2434,20 @@ local function draw()
 				if not alive() then break end
 				local points = {}
 				for i = 1, #path do points[i] = { screen(path[i]) } end
-				local runs, cut = clip(points, blocked)
-				if cut then skipped = skipped + 1 end
-				for _, run in ipairs(runs) do
-					for _ = 1, S.cfg.passes do
-						if alive() then swipe(run, alive, hold) end
-					end
-				end
+				if #points == 1 then points[2] = { points[1][1] + 3, points[1][2] } end
+				local bp, bs, x, y = pill.AbsolutePosition, pill.AbsoluteSize, points[1][1], points[1][2]
+				local over = x >= bp.X - 4 and x <= bp.X + bs.X + 4 and y >= bp.Y - 4 and y <= bp.Y + bs.Y + 4
+				if over then pill.Visible = false end
+				if S.cfg.turbo then turboSwipe(points, alive, hold)
+				else for _ = 1, S.cfg.passes do if alive() then swipe(points, alive, hold) end end end
+				if over then pill.Visible = true end
 				done = done + 1
-				pct.Text = floor(done / total * 100) .. "%"
+				local left = (os.clock() - started) / done * (total - done)
+				pct.Text = string.format("%d%%\n%d:%02d", floor(done / total * 100), floor(left / 60), floor(left % 60))
 				barFill.Size = UDim2.fromScale(done / total, 1)
 			end
 		end
 		status.Text = done == total and "Desenho concluído." or ("Parado em " .. done .. "/" .. total .. " traços.")
-		if skipped > 0 then status.Text = status.Text .. " " .. skipped .. " traços passavam sob o botão de pausa: diminua a moldura." end
 		if done == total then confetti() end
 	end)
 	release()
@@ -2234,6 +2458,42 @@ local function draw()
 	clearPreview() -- a prévia cobriria o desenho feito
 	setOpen(true)
 	if not ok then status.Text = "Falhou: " .. tostring(err):gsub("^.-:%d+: ", "") end
+end
+
+---------------------------------------------------------------- componentes
+local function gradientOf(o, colors, rotation)
+	local keys = {}
+	for i, c in ipairs(colors) do keys[i] = ColorSequenceKeypoint.new((i - 1) / (#colors - 1), c) end
+	return make("UIGradient", { Color = ColorSequence.new(keys), Rotation = rotation or 0 }, o)
+end
+-- janela com cabeçalho arrastável, usada pela busca e pelo seletor
+local function window(title, subtitle, w, h, home, onClose)
+	local win = make("Frame", { AnchorPoint = Vector2.new(0.5, 0.5), Position = home, Size = UDim2.fromOffset(w, h), BackgroundColor3 = C.bg,
+		BorderSizePixel = 0, Visible = false, Active = true, ZIndex = 20 }, gui)
+	round(win, 18); neon(win, 1.5)
+	local scale = make("UIScale", { Scale = 0 }, win)
+	local header = make("Frame", { Size = UDim2.new(1, -46, 0, 44), BackgroundTransparency = 1, Active = true }, win)
+	local accent = make("Frame", { Position = UDim2.fromOffset(12, 11), Size = UDim2.fromOffset(4, 22), BackgroundColor3 = Color3.new(1, 1, 1), BorderSizePixel = 0 }, header)
+	round(accent, 2); gradientOf(accent, { C.pink, C.yellow }, 90)
+	label(header, title, UDim2.fromOffset(24, 5), UDim2.new(1, -24, 0, 20), C.text, 16).Font = Enum.Font.FredokaOne
+	label(header, subtitle, UDim2.fromOffset(24, 25), UDim2.new(1, -24, 0, 14), C.dim, 10)
+	make("Frame", { Position = UDim2.fromOffset(12, 45), Size = UDim2.new(1, -24, 0, 1), BackgroundColor3 = C.card, BorderSizePixel = 0 }, win)
+	makeMovable(header, win)
+	local turn = 0
+	local function fit() return min(1, (view.Y - 12) / h, (view.X - 12) / w) end
+	local function open()
+		turn = turn + 1
+		win.Visible = true; scale.Scale = fit() * 0.82
+		tween(scale, 0.38, { Scale = fit() }, Enum.EasingStyle.Back)
+	end
+	local function close()
+		turn = turn + 1
+		local mine = turn
+		tween(scale, 0.16, { Scale = fit() * 0.85 })
+		task.delay(0.16, function() if mine == turn then win.Visible = false end end)
+	end
+	button(win, "×", UDim2.new(1, -38, 0, 9), UDim2.fromOffset(28, 26), C.card, onClose)
+	return win, open, close
 end
 
 ---------------------------------------------------------------- conteúdo das abas
@@ -2257,7 +2517,7 @@ chips[S.style].BackgroundColor3 = C.pink
 slider(pages[1], 124, "Sensibilidade do traço", 0, 100, "sens")
 
 slider(pages[2], 0, "Tamanho do desenho", 15, 100, "size", applySize)
-slider(pages[2], 40, "Espessura do pincel (px)", 1, 20, "brush")
+slider(pages[2], 40, "Espessura do pincel (px)", 1, 20, "brush", nil, nil, nil, 0.5)
 slider(pages[2], 80, "Velocidade", 1, 30, "speed")
 button(pages[2], "Detectar jogo", UDim2.fromOffset(0, 128), UDim2.fromOffset(134, 34), C.yellow, detect)
 button(pages[2], "Calibrar toque", UDim2.fromOffset(142, 128), UDim2.fromOffset(134, 34), C.card, function() task.spawn(testLine) end)
@@ -2284,19 +2544,21 @@ button(pages[3], "⭕ Marcar roda de cores do jogo", UDim2.fromOffset(0, 72), UD
 slider(pages[3], 106, "Quantidade de cores", 2, 24, "hexCount")
 swatches = make("Frame", { Position = UDim2.fromOffset(0, 148), Size = UDim2.new(1, 0, 0, 28), BackgroundTransparency = 1, ClipsDescendants = true }, pages[3])
 
-local go = button(panel, "Desenhar", UDim2.fromOffset(12, 296), UDim2.fromOffset(196, 32), C.yellow, function() S.url = input.Text; draw() end)
+local go = button(panel, "Desenhar", UDim2.fromOffset(12, 296), UDim2.fromOffset(148, 32), C.yellow, function() S.url = input.Text; draw() end)
 go.TextSize = 15
 
----------------------------------------------------------------- ajustes e botão ✨
+---------------------------------------------------------------- ajustes: modos em cima, ajuste fino embaixo
 do
-	local paints, chipsP, toggles, pending, before = {}, {}, {}, 0, "Equilíbrio"
-	local star, paintBtn
+	local paints, chipsP, switches, dirs, pending, before = {}, {}, {}, {}, 0, "Equilíbrio"
+	local arte, turboButton
 	local function paintAll()
 		for _, f in ipairs(paints) do f() end
 		for name, b in pairs(chipsP) do tween(b, 0.2, { BackgroundColor3 = name == S.preset and C.pink or C.card }) end
-		for key, t in pairs(toggles) do t[1].Text = t[2] .. (S.cfg[key] and ": LIGADO" or ": desligado") end
-		if paintBtn then paintBtn.Text = "Direção da pintura: " .. S.cfg.paint end
-		tween(star, 0.2, { BackgroundColor3 = S.preset == "Obra-prima" and C.pink or C.card })
+		for _, f in ipairs(switches) do f() end
+		for name, b in pairs(dirs) do tween(b, 0.2, { BackgroundColor3 = name == S.cfg.paint and C.pink or C.card }) end
+		tween(arte, 0.2, { BackgroundColor3 = S.preset == "Obra-prima" and C.pink or C.card })
+		tween(turboButton, 0.2, { BackgroundColor3 = S.cfg.turbo and C.cyan or C.card })
+		turboButton.TextColor3 = S.cfg.turbo and C.ink or C.text
 	end
 	local function redo() -- refaz a prévia depois que a pessoa para de mexer
 		save()
@@ -2311,16 +2573,45 @@ do
 	local function preset(name)
 		S.preset = name
 		local from = PRESETS[name] or S.custom or S.cfg
-		for k, v in pairs(copy(from)) do S.cfg[k] = v end
+		for k, v in pairs(copy(from)) do
+			if k ~= "turbo" and k ~= "rate" and k ~= "safety" and k ~= "subject" and k ~= "paint" then S.cfg[k] = v end
+		end
 		if not PRESETS[name] then S.custom = copy(S.cfg) end
 		paintAll(); redo()
+	end
+	local function toggleTurbo()
+		S.cfg.turbo = not S.cfg.turbo
+		paintAll(); redo()
+		toast(S.cfg.turbo and "⚡ Turbo ligado. Use Calibrar toque para conferir o pincel." or "Turbo desligado.")
 	end
 	local page = pages[4]
 	for i, name in ipairs({ "Rápido", "Equilíbrio", "Obra-prima", "Personalizado" }) do
 		chipsP[name] = button(page, name, UDim2.fromOffset((i - 1) % 2 * 136, floor((i - 1) / 2) * 32), UDim2.fromOffset(132, 28), C.card, function() preset(name) end)
 	end
-	local y = 68
+	local function switch(y, text, key, tapped)
+		local row = button(page, "", UDim2.fromOffset(0, y), UDim2.fromOffset(268, 30), C.card, tapped)
+		label(row, text, UDim2.fromOffset(12, 0), UDim2.new(1, -62, 1, 0), C.text, 12)
+		local track = make("Frame", { Position = UDim2.new(1, -48, 0.5, -10), Size = UDim2.fromOffset(40, 20), BackgroundColor3 = C.bg, BorderSizePixel = 0 }, row)
+		round(track, 10)
+		local knob = make("Frame", { Size = UDim2.fromOffset(16, 16), Position = UDim2.fromOffset(2, 2), BackgroundColor3 = C.dim, BorderSizePixel = 0 }, track)
+		round(knob, 8)
+		switches[#switches + 1] = function()
+			local on_ = S.cfg[key] and true or false
+			tween(track, 0.2, { BackgroundColor3 = on_ and C.pink or C.bg })
+			tween(knob, 0.28, { Position = UDim2.fromOffset(on_ and 22 or 2, 2), BackgroundColor3 = on_ and C.text or C.dim }, Enum.EasingStyle.Back)
+		end
+	end
+	switch(68, "⚡ Turbo (desenho mega rápido)", "turbo", toggleTurbo)
+	for i, d in ipairs({ { "subject", "Colorir só o personagem" }, { "bg", "Apagar fundo" }, { "flow", "Hachura segue a forma" }, { "seams", "Detalhes claros na roupa" } }) do
+		switch(68 + i * 33, d[2], d[1], function() S.cfg[d[1]] = not S.cfg[d[1]]; custom(); redo() end)
+	end
+	label(page, "Direção da pintura", UDim2.fromOffset(0, 236), UDim2.fromOffset(268, 14))
+	for i, name in ipairs({ "Humana", "Contorno", "Diagonal" }) do
+		dirs[name] = button(page, name, UDim2.fromOffset((i - 1) * 90, 252), UDim2.fromOffset(86, 28), C.card, function() S.cfg.paint = name; custom(); redo() end)
+	end
+	local y = 290
 	for _, d in ipairs({
+		{ "rate", "Turbo: movimentos por quadro", 1, 6, true }, { "safety", "Turbo: folga entre traços", 1, 4, true },
 		{ "res", "Resolução da imagem (px)", 320, 900 }, { "smooth", "Suavização das curvas", 0, 100 },
 		{ "shake", "Tremor de mão humana", 0, 100 }, { "easing", "Ritmo natural (freia nas pontas)", 0, 100 },
 		{ "detail", "Ignorar riscos pequenos", 1, 10 }, { "black", "Corte do preto", 60, 180 },
@@ -2328,50 +2619,42 @@ do
 		{ "denoise", "Limpar ruído da foto", 0, 3 }, { "pause", "Pausa entre traços (ms)", 0, 200 },
 		{ "passes", "Passadas por traço", 1, 3 },
 	}) do
-		paints[#paints + 1] = slider(page, y, d[2], d[3], d[4], d[1], custom, S.cfg, redo)
+		paints[#paints + 1] = slider(page, y, d[2], d[3], d[4], d[1], d[5] and paintAll or custom, S.cfg, redo)
 		y = y + 40
 	end
-	for _, d in ipairs({ { "flow", "Hachura segue a forma" }, { "seams", "Detalhes claros na roupa" }, { "bg", "Apagar fundo" } }) do
-		toggles[d[1]] = { button(page, "", UDim2.fromOffset(0, y), UDim2.fromOffset(268, 28), C.card, function()
-			S.cfg[d[1]] = not S.cfg[d[1]]; custom(); redo()
-		end), d[2] }
-		y = y + 32
-	end
-	paintBtn = button(page, "", UDim2.fromOffset(0, y + 32), UDim2.fromOffset(268, 28), C.card, function()
-		S.cfg.paint = ({ Humana = "Contorno", Contorno = "Diagonal", Diagonal = "Humana" })[S.cfg.paint] or "Humana"
-		custom(); redo()
-	end)
-	toggles.subject = { button(page, "", UDim2.fromOffset(0, y), UDim2.fromOffset(268, 28), C.cyan, function()
-		S.cfg.subject = not S.cfg.subject; custom(); redo()
-	end), "Colorir só o personagem" }
-	star = button(panel, "✨ Arte+", UDim2.fromOffset(214, 296), UDim2.fromOffset(74, 32), C.card, function()
+	page.CanvasSize = UDim2.fromOffset(0, y + 4)
+	turboButton = button(panel, "⚡Turbo", UDim2.fromOffset(164, 296), UDim2.fromOffset(60, 32), C.card, toggleTurbo)
+	arte = button(panel, "✨Arte+", UDim2.fromOffset(228, 296), UDim2.fromOffset(60, 32), C.card, function()
 		if S.preset == "Obra-prima" then preset(before)
 		else before = S.preset; preset("Obra-prima"); toast("Obra-prima ligada: curvas suaves, mão humana e hachura que segue a forma.") end
 	end)
+	turboButton.TextSize, arte.TextSize = 11, 11
 	paintAll()
 end
 
 ---------------------------------------------------------------- galeria: busca imagens sem sair do jogo
 do
-	local win = make("Frame", { AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(432, 312),
-		BackgroundColor3 = C.bg, BorderSizePixel = 0, Visible = false, Active = true, ZIndex = 20 }, gui)
-	round(win, 16); neon(win)
-	local sc = make("UIScale", { Scale = 0 }, win)
-	local top = make("Frame", { Size = UDim2.fromOffset(384, 34), BackgroundTransparency = 1, Active = true }, win)
-	label(top, "☰ Buscar imagens", UDim2.fromOffset(14, 6), UDim2.fromOffset(200, 26), C.text, 17).Font = Enum.Font.FredokaOne
-	makeMovable(top, win)
-	local query = make("TextBox", { Position = UDim2.fromOffset(12, 36), Size = UDim2.fromOffset(316, 30), BackgroundColor3 = C.card, TextColor3 = C.text,
-		PlaceholderText = "ex.: anime girl line art", PlaceholderColor3 = C.dim, Text = "", Font = Enum.Font.Gotham, TextSize = 12, ClearTextOnFocus = false }, win)
-	round(query, 9)
-	local grid = make("ScrollingFrame", { Position = UDim2.fromOffset(12, 106), Size = UDim2.fromOffset(408, 164), BackgroundTransparency = 1,
-		BorderSizePixel = 0, ScrollBarThickness = 3, CanvasSize = UDim2.fromOffset(0, 0) }, win)
-	make("UIGridLayout", { CellSize = UDim2.fromOffset(96, 96), CellPadding = UDim2.fromOffset(6, 6), SortOrder = Enum.SortOrder.LayoutOrder }, grid)
-	local info = label(win, "Toque numa imagem para usar. Busca segura sempre ligada.", UDim2.fromOffset(12, 276), UDim2.fromOffset(280, 30))
 	local source, first, gen, count, chipsG = "Pinterest", 1, 0, 0, {}
-	local chosen, similar
-	local function close()
+	local chosen, similar, close, hide
+	local win, open = nil, nil
+	win, open, hide = window("Buscar imagens", "Toque para usar  ·  ≈ traz parecidas  ·  busca segura", 440, 322, UDim2.fromScale(0.5, 0.5), function() close() end)
+	local box = make("Frame", { Position = UDim2.fromOffset(12, 54), Size = UDim2.fromOffset(312, 32), BackgroundColor3 = C.card, BorderSizePixel = 0 }, win)
+	round(box, 16)
+	label(box, "🔎", UDim2.fromOffset(12, 0), UDim2.fromOffset(20, 32), C.dim, 13)
+	local query = make("TextBox", { Position = UDim2.fromOffset(36, 0), Size = UDim2.new(1, -46, 1, 0), BackgroundTransparency = 1, TextColor3 = C.text,
+		PlaceholderText = "ex.: anime girl line art", PlaceholderColor3 = C.dim, Text = "", Font = Enum.Font.Gotham, TextSize = 12,
+		TextXAlignment = Enum.TextXAlignment.Left, ClearTextOnFocus = false }, box)
+	local seg = make("Frame", { Position = UDim2.fromOffset(12, 92), Size = UDim2.fromOffset(180, 28), BackgroundColor3 = C.card, BorderSizePixel = 0 }, win)
+	round(seg, 14)
+	local grid = make("ScrollingFrame", { Position = UDim2.fromOffset(12, 126), Size = UDim2.fromOffset(418, 156), BackgroundTransparency = 1,
+		BorderSizePixel = 0, ScrollBarThickness = 3, ScrollBarImageColor3 = C.pink, CanvasSize = UDim2.fromOffset(0, 0) }, win)
+	make("UIGridLayout", { CellSize = UDim2.fromOffset(98, 98), CellPadding = UDim2.fromOffset(7, 7), SortOrder = Enum.SortOrder.LayoutOrder }, grid)
+	local hint = label(win, "Busque um tema para começar ✨", UDim2.fromOffset(12, 180), UDim2.fromOffset(416, 40), C.dim, 13)
+	hint.TextXAlignment = Enum.TextXAlignment.Center
+	local info = label(win, "", UDim2.fromOffset(16, 286), UDim2.fromOffset(290, 28))
+	function close()
 		gen = gen + 1
-		tween(sc, 0.2, { Scale = 0 }).Completed:Connect(function() if sc.Scale < 0.05 then win.Visible = false end end)
+		hide()
 		panel.Visible = true; canvas.Visible = true
 	end
 	local function thumb(cell, url, id)
@@ -2390,6 +2673,16 @@ do
 				if y % 6 == 5 then task.wait() end
 			end
 		end
+	end
+	local function loadThumb(cell, url, id)
+		hint.Visible = false
+		local pulse = TweenService:Create(cell, TweenInfo.new(0.6, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut, -1, true), { BackgroundTransparency = 0.55 })
+		pulse:Play() -- "esqueleto" pulsando enquanto baixa
+		cell.ImageTransparency = 1
+		pcall(thumb, cell, url, id)
+		pcall(function() pulse:Cancel() end)
+		cell.BackgroundTransparency = 0
+		tween(cell, 0.35, { ImageTransparency = 0 })
 	end
 	local function bing(q, from)
 		local body = fetch("https://www.bing.com/images/async?q=" .. HttpService:UrlEncode(q .. (source == "Pinterest" and " pinterest" or "")) .. "&first=" .. from .. "&count=24&adlt=strict&mmasync=1",
@@ -2424,7 +2717,7 @@ do
 			end)
 			like.ZIndex = 23
 			grid.CanvasSize = UDim2.fromOffset(0, math.ceil(count / 4) * 102)
-			pcall(thumb, cell, r.thumb, id)
+			loadThumb(cell, r.thumb, id)
 		end
 	end
 	local function search(more)
@@ -2482,28 +2775,27 @@ do
 			if not ok and id == gen then info.Text = "Não consegui comparar agora. Tente de novo." end
 		end)
 	end
-	button(win, "≈ Como a escolhida", UDim2.fromOffset(300, 72), UDim2.fromOffset(120, 26), C.card, function() similar() end)
-	button(win, "×", UDim2.fromOffset(392, 6), UDim2.fromOffset(28, 26), C.pink, close)
-	button(win, "Buscar", UDim2.fromOffset(336, 36), UDim2.fromOffset(84, 30), C.cyan, function() search(false) end)
+	button(win, "Buscar", UDim2.fromOffset(330, 54), UDim2.fromOffset(98, 32), C.cyan, function() search(false) end)
 	for i, name in ipairs({ "Pinterest", "Web" }) do
-		chipsG[name] = button(win, name, UDim2.fromOffset(12 + (i - 1) * 96, 72), UDim2.fromOffset(90, 26), name == source and C.pink or C.card, function()
+		chipsG[name] = button(seg, name, UDim2.fromOffset(2 + (i - 1) * 89, 2), UDim2.fromOffset(87, 24), name == source and C.pink or C.card, function()
 			source = name
-			for k, b in pairs(chipsG) do tween(b, 0.2, { BackgroundColor3 = k == source and C.pink or C.card }) end
+			for k, b in pairs(chipsG) do tween(b, 0.25, { BackgroundColor3 = k == source and C.pink or C.card }) end
 			if query.Text ~= "" then search(false) end
 		end)
 	end
+	button(win, "≈ Parecidas", UDim2.fromOffset(200, 92), UDim2.fromOffset(112, 28), C.card, function() similar() end)
 	if getclipboard then
-		button(win, "Colar link", UDim2.fromOffset(204, 72), UDim2.fromOffset(90, 26), C.card, function()
+		button(win, "📋 Colar link", UDim2.fromOffset(318, 92), UDim2.fromOffset(110, 28), C.card, function()
 			local ok, text = pcall(getclipboard)
 			if ok and type(text) == "string" and text:match("^%s*https?://") then input.Text = text; S.url = text; close(); task.spawn(prepare)
 			else info.Text = "A área de transferência não tem um link." end
 		end)
 	end
-	button(win, "Mais resultados", UDim2.fromOffset(300, 276), UDim2.fromOffset(120, 28), C.card, function() search(true) end)
+	button(win, "Mais  ↓", UDim2.fromOffset(318, 286), UDim2.fromOffset(110, 28), C.card, function() search(true) end)
 	on(query.FocusLost, function(enter) if enter then search(false) end end)
 	function F.gallery()
-		panel.Visible = false; canvas.Visible = false; win.Visible = true
-		tween(sc, 0.35, { Scale = min(1, (view.Y - 16) / 312, (view.X - 16) / 432) }, Enum.EasingStyle.Back)
+		panel.Visible = false; canvas.Visible = false
+		open()
 	end
 end
 
@@ -2588,11 +2880,8 @@ do
 		end
 	end
 
-	local win = make("Frame", { Position = UDim2.fromOffset(8, 44), Size = UDim2.fromOffset(204, 306), BackgroundColor3 = C.bg, BorderSizePixel = 0, Visible = false, Active = true, ZIndex = 34 }, gui)
-	round(win, 14); neon(win)
-	label(win, "☰ arraste aqui para mover", UDim2.fromOffset(10, 2), UDim2.fromOffset(184, 14), C.yellow, 10)
-	label(win, "Encaixe os marcadores, toque em vermelho+verde e teste.", UDim2.fromOffset(10, 16), UDim2.fromOffset(184, 28), C.text, 10)
-	makeMovable(win, win)
+	local win, open, hide, cancel
+	win, open, hide = window("Cores do jogo", "1 · formato   2 · alinhar   3 · testar e salvar", 356, 290, UDim2.new(0, 186, 0.5, 8), function() cancel() end)
 	local kindButtons = {}
 	local function markers(v)
 		for name, m in pairs(M) do
@@ -2602,7 +2891,13 @@ do
 		end
 	end
 	local function show(v)
-		open_ = v; win.Visible = v; markers(v); paintDots()
+		open_ = v
+		if v then open() else hide() end
+		markers(v); paintDots()
+	end
+	function cancel()
+		show(false)
+		panel.Visible = true; canvas.Visible = true
 	end
 	local function refreshKinds()
 		for name, b in pairs(kindButtons) do tween(b, 0.2, { BackgroundColor3 = name == P.kind and C.pink or C.card }) end
@@ -2611,20 +2906,36 @@ do
 		P = { kind = k, off = k == "disco" and 0.25 or 0, dir = k == "disco" and -1 or 1, open = P.open, ok = P.ok }
 		markers(true); place(); refreshKinds(); paintDots()
 	end
+	local rainbow = { Color3.fromRGB(255, 40, 40), Color3.fromRGB(255, 230, 0), Color3.fromRGB(40, 220, 80), Color3.fromRGB(0, 200, 255), Color3.fromRGB(170, 60, 255) }
+	local function chip(parentObj, x, y, w, h, colors, radius, rotation)
+		local f = make("Frame", { Position = UDim2.fromOffset(x, y), Size = UDim2.fromOffset(w, h), BackgroundColor3 = Color3.new(1, 1, 1), BorderSizePixel = 0 }, parentObj)
+		round(f, radius or 2); gradientOf(f, colors, rotation)
+		return f
+	end
+	local black, white = Color3.new(0, 0, 0), Color3.new(1, 1, 1)
+	local icons = { -- desenhos dos seis formatos
+		anel = function(b) chip(b, 30, 4, 20, 20, rainbow, 10, 45); chip(b, 34, 8, 12, 12, { C.bg, C.bg }, 6); chip(b, 37, 11, 6, 6, { white, black }, 1, 90) end,
+		disco = function(b) chip(b, 24, 4, 20, 20, rainbow, 10, 45); chip(b, 50, 4, 6, 20, { white, black }, 3, 90) end,
+		quadro = function(b) chip(b, 24, 4, 20, 20, rainbow, 3); chip(b, 50, 4, 6, 20, { white, black }, 3, 90) end,
+		svbarra = function(b) chip(b, 24, 4, 20, 20, { white, C.pink }, 3); chip(b, 50, 4, 6, 20, rainbow, 3, 90) end,
+		rgb = function(b) for k, c in ipairs({ { black, rainbow[1] }, { black, rainbow[3] }, { black, rainbow[4] } }) do chip(b, 22, -2 + k * 7, 36, 4, c) end end,
+		hsv = function(b) chip(b, 22, 5, 36, 4, rainbow); chip(b, 22, 12, 36, 4, { white, C.pink }); chip(b, 22, 19, 36, 4, { black, white }) end,
+	}
+	local names = { anel = "Anel", disco = "Disco", quadro = "Quadro", svbarra = "Quad.+matiz", rgb = "RGB", hsv = "HSV" }
 	for i, k in ipairs(KINDS) do
-		kindButtons[k[1]] = button(win, k[2], UDim2.fromOffset(8 + (i - 1) % 2 * 96, 46 + floor((i - 1) / 2) * 30), UDim2.fromOffset(92, 27), C.card, function() setKind(k[1]) end)
-		kindButtons[k[1]].TextSize = 10
+		local b = button(win, "", UDim2.fromOffset(12 + (i - 1) % 2 * 84, 56 + floor((i - 1) / 2) * 56), UDim2.fromOffset(80, 50), C.card, function() setKind(k[1]) end)
+		icons[k[1]](b)
+		label(b, names[k[1]], UDim2.fromOffset(0, 30), UDim2.new(1, 0, 0, 14), C.text, 10).TextXAlignment = Enum.TextXAlignment.Center
+		kindButtons[k[1]] = b
 	end
-	local function btn(col, rowN, text, color, fn, wide)
-		return button(win, text, UDim2.fromOffset(8 + col * 96, 138 + rowN * 33), UDim2.fromOffset(wide and 188 or 92, 29), color, fn)
-	end
+	local function btn(x, y, w, text, color, fn) return button(win, text, UDim2.fromOffset(x, y), UDim2.fromOffset(w, 28), color, fn) end
 	local function capture(prompt)
 		local shield, wait, finishTap = captureTap(prompt)
 		local at = wait(12)
 		finishTap()
 		return at and { at.X, at.Y }
 	end
-	btn(0, 0, "🎯 Tocar no vermelho e verde", C.cyan, function()
+	btn(184, 56, 160, "🎯 Vermelho e verde", C.cyan, function()
 		if P.kind == "rgb" then toast("Barras RGB não precisam desse passo."); return end
 		task.spawn(function()
 			read(); show(false)
@@ -2635,12 +2946,13 @@ do
 			if red and green then solveHue(P, red, green); paintDots(); toast("Cores alinhadas. Confira as bolinhas.")
 			else toast("Nada marcado.") end
 		end)
-	end, true)
-	btn(0, 1, "⟲ Girar", C.card, function() P.off = (P.off - 1 / 24) % 1; paintDots() end)
-	btn(1, 1, "Girar ⟳", C.card, function() P.off = (P.off + 1 / 24) % 1; paintDots() end)
-	btn(0, 2, "Sentido ⇆", C.card, function() P.dir = -P.dir; paintDots() end)
-	btn(1, 2, "Saturação ⇆", C.card, function() P.flipS = not P.flipS; paintDots(); toast("Saturação invertida.") end)
-	btn(0, 3, "Claro/escuro ⇅", C.card, function() P.flipV = not P.flipV; toast("Brilho invertido.") end)
+	end)
+	btn(184, 90, 50, "⟲", C.card, function() P.off = (P.off - 1 / 24) % 1; paintDots() end)
+	btn(239, 90, 50, "⟳", C.card, function() P.off = (P.off + 1 / 24) % 1; paintDots() end)
+	btn(294, 90, 50, "⇆", C.card, function() P.dir = -P.dir; paintDots() end)
+	btn(184, 124, 78, "Saturação", C.card, function() P.flipS = not P.flipS; paintDots(); toast("Saturação invertida.") end)
+	btn(266, 124, 78, "Brilho", C.card, function() P.flipV = not P.flipV; toast("Brilho invertido.") end)
+	label(win, "Botões do jogo (se as cores abrem em janela)", UDim2.fromOffset(184, 160), UDim2.fromOffset(160, 28), C.dim, 10)
 	local function mark(key, prompt)
 		task.spawn(function()
 			read(); show(false)
@@ -2649,8 +2961,8 @@ do
 			toast(P[key] and "Botão marcado." or "Nada marcado: esse passo será pulado.")
 		end)
 	end
-	btn(1, 3, "Botão abrir", C.card, function() mark("open", "Toque no botão que ABRE as cores") end)
-	btn(0, 4, "Botão ✓", C.card, function() mark("ok", "Toque no botão que CONFIRMA a cor") end)
+	btn(184, 192, 78, "Abrir", C.card, function() mark("open", "Toque no botão que ABRE as cores") end)
+	btn(266, 192, 78, "Confirmar ✓", C.card, function() mark("ok", "Toque no botão que CONFIRMA a cor") end)
 	-- se o jogo mostra o código #RRGGBB, o teste confere a cor
 	local function readHex()
 		for _, o in ipairs(LP.PlayerGui:GetDescendants()) do
@@ -2660,7 +2972,7 @@ do
 			end
 		end
 	end
-	btn(1, 4, "Testar R,G,B", C.cyan, function()
+	button(win, "Testar R·G·B", UDim2.fromOffset(12, 240), UDim2.fromOffset(160, 36), C.card, function()
 		task.spawn(function()
 			if S.busy or S.drawing then return end
 			S.busy = true
@@ -2683,15 +2995,14 @@ do
 			toast(ok and message or "Teste falhou: " .. tostring(err):gsub("^.-:%d+: ", ""))
 		end)
 	end)
-	btn(0, 4.95, "Pronto", C.yellow, function()
+	button(win, "Salvar e usar", UDim2.fromOffset(184, 240), UDim2.fromOffset(160, 36), C.yellow, function()
 		read(); P.ready = true; save(); show(false)
 		panel.Visible = true; canvas.Visible = true
 		S.style = "cores"
 		for k, b in pairs(chips) do tween(b, 0.2, { BackgroundColor3 = k == S.style and C.pink or C.card }) end
 		toast("Seletor salvo. Estilo Colorido ativado.")
 		refresh()
-	end, true)
-	win.Size = UDim2.fromOffset(204, 336)
+	end)
 	function F.picker()
 		panel.Visible = false; canvas.Visible = false
 		P = upgradePicker(copy(S.picker)); P.kind = P.kind or "anel"
@@ -2708,7 +3019,8 @@ do
 end
 
 ---------------------------------------------------------------- vida útil
-on(RunService.RenderStepped, function()
+on(RunService.RenderStepped, function(dt)
+	if dt and dt > 0 then S.fps = S.fps * 0.95 + min(120, 1 / dt) * 0.05 end
 	local r = (os.clock() * 70) % 360
 	for _, g in ipairs(gradients) do g.Rotation = r end
 	view = workspace.CurrentCamera.ViewportSize
@@ -2727,8 +3039,57 @@ button(header, "×", UDim2.new(1, -38, 0, 7), UDim2.fromOffset(28, 26), C.pink, 
 	if S.drawing then S.stop = true else env.AtelieUnload() end
 end)
 
+---------------------------------------------------------------- tela de carregamento
+local function splash(done)
+	local veil = make("CanvasGroup", { Position = UDim2.fromOffset(0, -80), Size = UDim2.new(1, 0, 1, 160), BackgroundColor3 = C.bg,
+		BackgroundTransparency = 0.06, BorderSizePixel = 0, ZIndex = 200 }, gui)
+	local box = make("Frame", { AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(320, 150), BackgroundTransparency = 1 }, veil)
+	local glow = make("Frame", { AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(0.5, 0, 0, 34), Size = UDim2.fromOffset(0, 0),
+		BackgroundColor3 = C.pink, BackgroundTransparency = 0.75, BorderSizePixel = 0 }, box)
+	round(glow, 200)
+	tween(glow, 1.4, { Size = UDim2.fromOffset(190, 190), BackgroundTransparency = 1 })
+	local i = 0
+	for letter in ("Ateliê AutoDraw"):gmatch("[%z\1-\127\194-\244][\128-\191]*") do
+		local x = 16 + i * 19.5
+		local l = make("TextLabel", { Text = letter, Position = UDim2.fromOffset(x, 46), Size = UDim2.fromOffset(22, 34), BackgroundTransparency = 1,
+			TextColor3 = C.text, TextTransparency = 1, Font = Enum.Font.FredokaOne, TextSize = 30, Rotation = -18 }, box)
+		task.delay(i * 0.035, function() tween(l, 0.45, { Position = UDim2.fromOffset(x, 16), TextTransparency = 0, Rotation = 0 }, Enum.EasingStyle.Back) end)
+		i = i + 1
+	end
+	local pencil = make("TextLabel", { Text = "✏️", AnchorPoint = Vector2.new(0.2, 0.8), Position = UDim2.fromOffset(20, 84), Size = UDim2.fromOffset(28, 28),
+		BackgroundTransparency = 1, TextSize = 22, Font = Enum.Font.Gotham, TextColor3 = C.text, ZIndex = 3 }, box)
+	local bar = make("Frame", { Position = UDim2.fromOffset(60, 122), Size = UDim2.fromOffset(200, 5), BackgroundColor3 = C.card, BorderSizePixel = 0 }, box)
+	round(bar, 3)
+	local fill = make("Frame", { Size = UDim2.fromScale(0, 1), BackgroundColor3 = Color3.new(1, 1, 1), BorderSizePixel = 0 }, bar)
+	round(fill, 3); gradientOf(fill, { C.pink, C.yellow, C.cyan })
+	tween(fill, 1.35, { Size = UDim2.fromScale(1, 1) }, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut)
+	task.spawn(function()
+		local colors = { C.pink, C.yellow, C.cyan }
+		for k = 0, 47 do -- a "pincelada" colorida desenhada pelo lápis
+			local t = k / 47
+			local x, y = 22 + t * 276, 92 + math.sin(t * math.pi * 2.4) * 10
+			local seg = (t * 2) % 1
+			local a, b = colors[floor(t * 2) % 3 + 1], colors[(floor(t * 2) + 1) % 3 + 1]
+			local dot = make("Frame", { AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromOffset(x, y), Size = UDim2.fromOffset(0, 0),
+				BorderSizePixel = 0, BackgroundColor3 = a:Lerp(b, seg) }, box)
+			round(dot, 6)
+			local size = 3 + 6 * math.sin(t * math.pi)
+			tween(dot, 0.25, { Size = UDim2.fromOffset(size, size) }, Enum.EasingStyle.Back)
+			pencil.Position = UDim2.fromOffset(x, y)
+			if k % 2 == 1 then task.wait() end
+		end
+	end)
+	task.delay(1.55, function()
+		tween(veil, 0.35, { GroupTransparency = 1 })
+		tween(box, 0.35, { Position = UDim2.new(0.5, 0, 0.46, 0) })
+		task.delay(0.36, function() veil:Destroy() end)
+		done()
+	end)
+end
+
 showTab(1)
-setOpen(true)
-task.delay(0.6, detect)
+panel.Visible = false; canvas.Visible = false
+splash(function() setOpen(true) end)
+task.delay(2.4, detect)
 print("[Ateliê] pronto")
 --ATELIE_FIM
