@@ -277,6 +277,8 @@ local function integral(get, w, h)
 	end
 end
 
+local atan2, isWhite, subjectMask, buildLayers
+do
 -- Zhang-Suen: afina cada traço até 1 pixel, pelo centro
 local function thin(m, w, h, pause)
 	local list = {}
@@ -442,7 +444,7 @@ local function join(paths, tol)
 	return out
 end
 
-local atan2 = math.atan2 or math.atan
+atan2 = math.atan2 or math.atan
 local function blur(a, w, h, passes)
 	for _ = 1, passes do
 		local t = {}
@@ -686,10 +688,10 @@ local function background(img, ink, w, h)
 	return bg
 end
 
-local function isWhite(r, g, b) return min(r, g, b) > 238 end
+function isWhite(r, g, b) return min(r, g, b) > 238 end
 
 -- separa o personagem: o fundo é o que se parece com a borda e está ligado a ela
-local function subjectMask(img, wall, w, h)
+function subjectMask(img, wall, w, h)
 	local R, G, B = img.R, img.G, img.B
 	-- o fundo é aprendido só no topo e na metade de cima das laterais: o personagem costuma encostar embaixo
 	local m, groups, total = max(2, floor(min(w, h) * 0.02)), {}, 0
@@ -769,8 +771,6 @@ local function subjectMask(img, wall, w, h)
 	return sub
 end
 
-local colorLayers
-do
 -- distância até a borda da própria região de cor (uma passada serve para todas)
 local function isoLines(which, w, h, inset, step, all, pause)
 	local d = {}
@@ -912,7 +912,7 @@ local function humanFill(inside, w, h, step, cell, margin, minLen, out)
 end
 
 -- modo colorir: tons parecidos viram um só, manchas picadas são alisadas e as regiões se sobrepõem
-function colorLayers(img, pal, lines, ink, free, w, h, bw, cfg, pause)
+local function colorLayers(img, pal, lines, ink, free, w, h, bw, cfg, pause)
 	local N = w * h
 	local which, counts, colors = {}, {}, {}
 	for k = 1, #pal do counts[k] = 0; colors[k] = pal[k] end
@@ -1001,10 +1001,8 @@ function colorLayers(img, pal, lines, ink, free, w, h, bw, cfg, pause)
 	return out
 end
 
-end
-
 -- style: "contorno" | "sombra" (arte) | "solido" | "cores"; bw = largura do pincel em pixels da imagem
-local function buildLayers(src, style, sens, pal, bw, pause, cfg)
+function buildLayers(src, style, sens, pal, bw, pause, cfg)
 	local w, h = src.w, src.h
 	local N = w * h
 	local img = { w = w, h = h, R = {}, G = {}, B = {} }
@@ -1136,6 +1134,8 @@ local function buildLayers(src, style, sens, pal, bw, pause, cfg)
 	return { { paths = out } }
 end
 
+end
+
 -- desenha os traços com antialias num buffer RGB (a prévia mostra o que o pincel fará)
 local function rasterize(layers, w, h, size, bw, paper, pause)
 	local scale = size / max(w, h)
@@ -1175,8 +1175,6 @@ local function rasterize(layers, w, h, size, bw, paper, pause)
 	return px, W, H
 end
 
-local encodePNG
-do
 local bxor = bit32 and bit32.bxor or load("return function(a, b) return a ~ b end")()
 local crcTable
 local function crc32(s)
@@ -1199,7 +1197,7 @@ local function crc32(s)
 end
 local function be32(v) return string.char(floor(v / 16777216) % 256, floor(v / 65536) % 256, floor(v / 256) % 256, v % 256) end
 
-function encodePNG(px, W, H, pause)
+local function encodePNG(px, W, H, pause)
 	local parts, a, b = {}, 1, 0
 	for y = 0, H - 1 do
 		breathe()
@@ -1225,8 +1223,6 @@ function encodePNG(px, W, H, pause)
 		return out
 	end
 	return "\137PNG\r\n\26\n" .. chunk("IHDR", be32(W) .. be32(H) .. "\8\2\0\0\0") .. chunk("IDAT", table.concat(z)) .. chunk("IEND", "")
-end
-
 end
 
 local function parseBing(body)
@@ -1294,14 +1290,14 @@ local function pickerTaps(color, P)
 		return { huePoint(P, hue), svPoint() }
 	elseif P.kind == "disco" then
 		local R, f = P.wheel.w / 2, (P.off + P.dir * hue) % 1
-		return { { P.wheel.x + R + math.sin(f * 2 * math.pi) * s * R * 0.96, P.wheel.y + R - math.cos(f * 2 * math.pi) * s * R * 0.96 },
-			level(P.b1, v, P.flipV) }
+		return { level(P.b1, v, P.flipV),
+			{ P.wheel.x + R + math.sin(f * 2 * math.pi) * s * R * 0.96, P.wheel.y + R - math.cos(f * 2 * math.pi) * s * R * 0.96 } }
 	end
 	local b, f = P.box, (P.off + P.dir * hue) % 1 -- quadro: matiz num eixo, saturação no outro
 	local other = P.flipS and s or 1 - s
 	local x, y = f, other
 	if P.axis == "y" then x, y = other, f end
-	return { { b.x + 2 + x * (b.w - 4), b.y + 2 + y * (b.h - 4) }, level(P.b1, v, P.flipV) }
+	return { level(P.b1, v, P.flipV), { b.x + 2 + x * (b.w - 4), b.y + 2 + y * (b.h - 4) } }
 end
 -- dois toques (vermelho e verde) definem onde a matiz começa e para que lado anda
 local function solveHue(P, red, green)
@@ -1346,21 +1342,6 @@ local function styleDistance(a, b)
 	return d
 end
 
-local function hsv2rgb(hue, s, v)
-	local function f(n)
-		local k = (n + hue * 6) % 6
-		return 255 * (v - v * s * max(0, min(k, 4 - k, 1)))
-	end
-	return { f(5), f(3), f(1) }
-end
--- se o jogo marcou outra cor, mira na direção contrária do erro
-local function correctAim(aim, want, got)
-	local ah, as, av = rgb2hsv(aim[1], aim[2], aim[3])
-	local wh, ws, wv = rgb2hsv(want[1], want[2], want[3])
-	local gh, gs, gv = rgb2hsv(got[1], got[2], got[3])
-	local dh = (ws > 0.12 and gs > 0.12) and ((wh - gh + 0.5) % 1 - 0.5) or 0
-	return hsv2rgb((ah + dh) % 1, clamp(as + (ws - gs), 0, 1), clamp(av + (wv - gv), 0, 1))
-end
 local function upgradePicker(P)
 	if not P.kind then return P end
 	if P.off == nil then P.off, P.dir = P.kind == "disco" and 0.25 or 0, P.kind == "disco" and -1 or 1 end
@@ -1369,10 +1350,8 @@ local function upgradePicker(P)
 	return P
 end
 
-local turboGrid, inkWall, turboLayers
-do
 -- TURBO: a imagem vira uma grade do tamanho do pincel e é pintada em zigue-zague contínuo
-function turboGrid(img, gw, gh, pal, sub, style, sens, cfg)
+local function turboGrid(img, gw, gh, pal, sub, style, sens, cfg)
 	local R, G, B, w, h = img.R, img.G, img.B, img.w, img.h
 	local near, cells, lums, dark = {}, {}, {}, {}
 	local around = integral(function(i) return lum(R[i], G[i], B[i]) end, w, h)
@@ -1475,7 +1454,7 @@ local function serpentine(own, later, gw, gh, gap, chain)
 end
 
 -- paredes para o recorte: traço escuro ou salto de tom; o fundo não "vaza" por elas
-function inkWall(img)
+local function inkWall(img)
 	local R, G, B, w, wall = img.R, img.G, img.B, img.w, {}
 	for i = 1, w * img.h do
 		local v = lum(R[i], G[i], B[i])
@@ -1487,7 +1466,7 @@ function inkWall(img)
 	return wall
 end
 
-function turboLayers(img, gw, gh, style, sens, pal, sub, cfg, pause)
+local function turboLayers(img, gw, gh, style, sens, pal, sub, cfg, pause)
 	local cells, lums, dark = turboGrid(img, gw, gh, style == "cores" and pal or {}, sub, style, sens, cfg)
 	local N = gw * gh
 	if pause then pause() end
@@ -1556,8 +1535,6 @@ function turboLayers(img, gw, gh, style, sens, pal, sub, cfg, pause)
 		out[#out + 1] = { color = lc, paths = serpentine(dark, nil, gw, gh, 0, not cfg.straight) }
 	end
 	return out
-end
-
 end
 
 -- um ponto por quadro: freia no começo e no fim do traço e nunca corta quina
@@ -1636,6 +1613,7 @@ S.cfg = copy(PRESETS[S.preset])
 S.cfg.subject, S.cfg.paint = true, "Humana"
 S.cfg.turbo, S.cfg.rate, S.cfg.safety, S.fps = false, 1, 1, 60
 S.cfg.overlap, S.cfg.straight = 20, false
+S.cfg.pickButtons, S.cfg.undoRewind, S.lang, S.filters = false, false, "pt", {}
 local conns = {}
 local FOLDER = "atelie_autodraw"
 local canFile = writefile and readfile and isfile and makefolder and isfolder
@@ -1652,6 +1630,8 @@ if S.cfg.subject == nil then S.cfg.subject = saved.subject ~= false end
 S.cfg.paint = S.cfg.paint or saved.paint or "Humana"
 S.cfg.turbo, S.cfg.rate, S.cfg.safety = saved.turbo == true, tonumber(saved.rate) or 1, tonumber(saved.safety) or 1
 S.cfg.overlap, S.cfg.straight = tonumber(saved.overlap) or 20, saved.straight == true
+S.cfg.pickButtons, S.cfg.undoRewind = saved.pickButtons == true, saved.undoRewind == true
+S.lang, S.filters, S.undoAt = saved.lang or "pt", saved.filters or {}, saved.undoAt and saved.undoAt[tostring(game.PlaceId)]
 if saved.pickers and saved.pickers[tostring(game.PlaceId)] then S.picker = upgradePicker(saved.pickers[tostring(game.PlaceId)]) end
 local function save()
 	if not canFile then return end
@@ -1660,6 +1640,9 @@ local function save()
 		saved.subject, saved.paint = S.cfg.subject, S.cfg.paint
 		saved.turbo, saved.rate, saved.safety = S.cfg.turbo, S.cfg.rate, S.cfg.safety
 		saved.overlap, saved.straight = S.cfg.overlap, S.cfg.straight
+		saved.pickButtons, saved.undoRewind, saved.lang, saved.filters = S.cfg.pickButtons, S.cfg.undoRewind, S.lang, S.filters
+		saved.undoAt = saved.undoAt or {}
+		saved.undoAt[tostring(game.PlaceId)] = S.undoAt
 		saved.pickers = saved.pickers or {}
 		if S.picker.ready then saved.pickers[tostring(game.PlaceId)] = S.picker end
 		writefile(FOLDER .. "/config.json", HttpService:JSONEncode(saved))
@@ -1911,7 +1894,7 @@ round(panel, 16); neon(panel)
 local panelScale = make("UIScale", { Scale = 0 }, panel)
 local fitScale = min(1, (view.Y - 70) / 336)
 local header = make("Frame", { Size = UDim2.new(1, 0, 0, 40), BackgroundTransparency = 1, Active = true }, panel)
-local title = label(header, "Ateliê AutoDraw", UDim2.fromOffset(14, 0), UDim2.new(1, -90, 1, 0), C.text, 18)
+local title = label(header, "Ateliê AutoDraw", UDim2.fromOffset(12, 0), UDim2.new(1, -152, 1, 0), C.text, 15)
 title.Font = Enum.Font.FredokaOne
 do
 	local start
@@ -2373,17 +2356,38 @@ local function pickAt(prompt, accept)
 end
 
 ---------------------------------------------------------------- desenhar
-local pill = make("Frame", { Size = UDim2.fromOffset(170, 40), BackgroundColor3 = C.bg, BorderSizePixel = 0, Visible = false }, gui)
-round(pill, 20); neon(pill)
-local pct = label(pill, "0%", UDim2.fromOffset(16, 0), UDim2.fromOffset(64, 40), C.text, 11)
-local pauseBtn = button(pill, "II", UDim2.fromOffset(84, 6), UDim2.fromOffset(34, 28), C.card, function() S.paused = not S.paused end)
-button(pill, "■", UDim2.fromOffset(124, 6), UDim2.fromOffset(34, 28), C.pink, function() S.stop = true end)
+local pill = make("Frame", { Size = UDim2.fromOffset(300, 82), BackgroundColor3 = C.bg, BorderSizePixel = 0, Visible = false, Active = true }, gui)
+round(pill, 18); neon(pill)
+local pct = label(pill, "0%", UDim2.fromOffset(14, 6), UDim2.fromOffset(120, 24), C.text, 13)
+local pauseBtn = button(pill, "II", UDim2.fromOffset(218, 5), UDim2.fromOffset(34, 26), C.card, function() S.paused = not S.paused end)
+button(pill, "■", UDim2.fromOffset(256, 5), UDim2.fromOffset(34, 26), C.pink, function() S.stop = true end)
+button(pill, "♪", UDim2.fromOffset(180, 5), UDim2.fromOffset(34, 26), C.card, function() if S.media then S.media() end end)
+local seekFill, seekKnob
+do
+	local hit = make("TextButton", { Text = "", BackgroundTransparency = 1, Position = UDim2.fromOffset(12, 32), Size = UDim2.fromOffset(276, 18) }, pill)
+	local track = make("Frame", { Position = UDim2.new(0, 0, 0.5, -3), Size = UDim2.new(1, 0, 0, 6), BackgroundColor3 = C.card, BorderSizePixel = 0 }, hit)
+	round(track, 3)
+	seekFill = make("Frame", { Size = UDim2.fromScale(0, 1), BackgroundColor3 = C.cyan, BorderSizePixel = 0 }, track)
+	round(seekFill, 3)
+	seekKnob = make("Frame", { AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0, 0.5), Size = UDim2.fromOffset(12, 12), BackgroundColor3 = C.text, BorderSizePixel = 0 }, track)
+	round(seekKnob, 6)
+	local at
+	local function set(pos)
+		at = clamp((pos.X - track.AbsolutePosition.X) / max(track.AbsoluteSize.X, 1), 0, 1)
+		seekFill.Size = UDim2.fromScale(at, 1); seekKnob.Position = UDim2.fromScale(at, 0.5)
+		S.scrubbing = true
+	end
+	drag(hit, set, function(_, pos) set(pos) end, function() S.seekTo = at; S.scrubbing = false end)
+	for i, d in ipairs({ -5, -1, 1, 5 }) do
+		button(pill, (d > 0 and "+" or "") .. d .. "s", UDim2.fromOffset(12 + (i - 1) * 70, 52), UDim2.fromOffset(66, 24), C.card, function() S.seek = (S.seek or 0) + d end)
+	end
+end
 
 local function placePill()
 	local x, y, w, h = rect()
-	local spots = { Vector2.new(8, 8), Vector2.new(view.X - 180, 8), Vector2.new(8, view.Y - 110), Vector2.new(view.X - 180, view.Y - 110) }
-	for _, s in ipairs(spots) do
-		if s.X + 170 < x or s.X > x + w or s.Y + 40 < y or s.Y > y + h then pill.Position = UDim2.fromOffset(s.X, s.Y); return end
+	local spots = { Vector2.new((view.X - 300) / 2, view.Y - 148), Vector2.new(8, 8), Vector2.new(view.X - 308, 8), Vector2.new(8, view.Y - 148), Vector2.new(view.X - 308, view.Y - 148) }
+	for _, sp in ipairs(spots) do
+		if sp.X + 300 < x or sp.X > x + w or sp.Y + 82 < y or sp.Y > y + h then pill.Position = UDim2.fromOffset(sp.X, sp.Y); return end
 	end
 	pill.Position = UDim2.fromOffset(8, 8)
 end
@@ -2402,153 +2406,25 @@ end
 local function tap(x, y)
 	send(0, x, y); frames(3); send(1, x + 1, y); frames(2); send(2, x + 1, y); frames(8)
 end
-local pickColor, findSwatch, autoAlign
-do
--- amostra = o quadradinho do jogo que mostra a cor atual
-local function readColor(o)
-	local c = o and o.Parent and colorOf(o)
-	return c and { c.R * 255, c.G * 255, c.B * 255 }
-end
-local function middleOf(q)
-	local P, best = S.picker, nil
-	for _, name in ipairs({ "wheel", "box", "b1", "b2", "b3" }) do
-		local r = P[name]
-		if r and q[1] >= r.x - 3 and q[1] <= r.x + r.w + 3 and q[2] >= r.y - 3 and q[2] <= r.y + r.h + 3 and (not best or r.w * r.h < best.w * best.h) then best = r end
-	end
-	return best and { best.x + best.w / 2, best.y + best.h / 2 } or q
-end
--- arrasta como um dedo: muitos seletores ignoram um toque sem movimento
-local function gesture(q, style)
-	if style == 2 then
-		send(0, q[1], q[2]); frames(3)
-		send(1, q[1] + 8, q[2] + 8); frames(2); send(1, q[1], q[2]); frames(3)
-		send(2, q[1], q[2])
-	elseif style == 3 then
-		send(0, q[1], q[2]); frames(24); send(2, q[1], q[2])
-	else
-		local m = middleOf(q)
-		send(0, m[1], m[2]); frames(3)
-		for k = 1, 8 do send(1, m[1] + (q[1] - m[1]) * k / 8, m[2] + (q[2] - m[2]) * k / 8); frames(1) end
-		frames(3); send(2, q[1], q[2])
-	end
-	frames(8)
-end
-local function tapPoints(points)
-	for _, q in ipairs(points) do gesture(q, S.gesture or 1) end
-end
-function pickColor(color)
+local function pickColor(color)
 	local P = S.picker
-	if P.open then tap(P.open[1], P.open[2]); task.wait(0.45) end
-	tapPoints(pickerTaps(color, P))
-	local matched, got = nil, nil
-	if S.swatch then
-		local aim = color
-		for attempt = 1, 4 do
-			task.wait(0.12)
-			got = readColor(S.swatch)
-			if not got then break end
-			matched = dist(got[1], got[2], got[3], color) < 4500
-			if matched or attempt == 4 then break end
-			aim = correctAim(aim, color, got)
-			tapPoints(pickerTaps(aim, P))
-		end
-	end
-	if P.ok then tap(P.ok[1], P.ok[2]); task.wait(0.35) end
-	return matched, got
+	if S.cfg.pickButtons and P.open then tap(P.open[1], P.open[2]); task.wait(0.45) end
+	for _, q in ipairs(pickerTaps(color, P)) do tap(q[1], q[2]) end
+	if S.cfg.pickButtons and P.ok then tap(P.ok[1], P.ok[2]); task.wait(0.35) end
 end
-
-local function snapshot()
-	local out = {}
-	local pg = LP:FindFirstChildOfClass("PlayerGui")
-	for i, o in ipairs(pg and pg:GetDescendants() or {}) do
-		if o:IsA("GuiObject") and shown(o) then
-			local c = colorOf(o)
-			if c then out[o] = { c.R * 255, c.G * 255, c.B * 255 } end
-		end
-		if i % 600 == 0 then task.wait() end
-	end
-	return out
-end
-local function insidePicker(o)
-	local P, p, sz = S.picker, o.AbsolutePosition, o.AbsoluteSize
-	local x, y = p.X + sz.X / 2, p.Y + sz.Y / 2
-	for _, name in ipairs({ "wheel", "box", "b1", "b2", "b3" }) do
-		local r = P[name]
-		if r and x >= r.x and x <= r.x + r.w and y >= r.y and y <= r.y + r.h then return true end
-	end
-	return false
-end
--- descobre a amostra: marca vermelho e ciano e vê o que mudou fora do seletor
-function findSwatch()
-	if S.swatch and S.swatch.Parent then return true end
-	S.swatch = nil
-	for style = 1, 3 do
-		S.gesture = style
-		pickColor({ 255, 0, 0 }); task.wait(0.35)
-		local a = snapshot()
-		pickColor({ 0, 255, 255 }); task.wait(0.35)
-		local b = snapshot()
-		local best, score = nil, 0
-		for o, ca in pairs(a) do
-			local cb = b[o]
-			if cb and not insidePicker(o) then
-				local vivid = max(ca[1], ca[2], ca[3]) - min(ca[1], ca[2], ca[3]) + max(cb[1], cb[2], cb[3]) - min(cb[1], cb[2], cb[3])
-				local area = o.AbsoluteSize.X * o.AbsoluteSize.Y
-				if dist(ca[1], ca[2], ca[3], cb) > 30000 and vivid > 200 and area < 12000 and vivid / (area + 400) > score then best, score = o, vivid / (area + 400) end
-			end
-		end
-		if best then S.swatch = best; return true end
-	end
-	S.gesture = 1
-	return false
-end
--- com a amostra, o script lê onde cada cor está e alinha a roda sozinho
-function autoAlign()
-	local P = S.picker
-	if not S.swatch or (P.kind ~= "disco" and P.kind ~= "anel") then return false end
-	local R = P.wheel.w / 2
-	local radius = R * (P.kind == "anel" and 0.91 or 0.82)
-	local hues = {}
-	if P.kind == "disco" then tapPoints({ pickerTaps({ 255, 255, 255 }, P)[2] }) end -- brilho no máximo
-	for i, f in ipairs({ 0, 0.25 }) do
-		if P.open then tap(P.open[1], P.open[2]); task.wait(0.45) end
-		tapPoints({ { P.wheel.x + R + math.sin(f * 2 * math.pi) * radius, P.wheel.y + R - math.cos(f * 2 * math.pi) * radius } })
-		if P.ok then tap(P.ok[1], P.ok[2]) end
-		task.wait(0.35)
-		local got = readColor(S.swatch)
-		if not got then return false end
-		local hue, sat = rgb2hsv(got[1], got[2], got[3])
-		if sat < 0.35 then return false end
-		hues[i] = hue
-	end
-	local turn = (hues[2] - hues[1]) % 1
-	if math.abs(turn - 0.25) > 0.13 and math.abs(turn - 0.75) > 0.13 then return false end
-	P.dir = turn < 0.5 and 1 or -1
-	P.off = (-P.dir * hues[1]) % 1
-	return true
-end
-
-end
-
 local function chooseColor(color)
 	if not color then return end
+	local mediaShown = S.mediaWindow and S.mediaWindow.Visible
+	if mediaShown then S.mediaWindow.Visible = false end
 	if color.entry then tap(color.entry.x, color.entry.y)
 	elseif S.hexBox and S.hexBox.Parent then
 		S.hexBox:CaptureFocus()
 		S.hexBox.Text = string.format("#%02X%02X%02X", floor(color[1] + 0.5), floor(color[2] + 0.5), floor(color[3] + 0.5))
 		S.hexBox:ReleaseFocus(true)
 		frames(10)
-	elseif S.picker.ready then
-		local shownPill = pill.Visible
-		pill.Visible = false
-		local matched, got = pickColor(color)
-		pill.Visible = shownPill
-		if matched then S.checked = (S.checked or 0) + 1 end
-		if matched == false and got and (S.checked or 0) == 0 then
-			error(string.format("o seletor não aceitou a cor (pedi #%02X%02X%02X, ficou #%02X%02X%02X). Abra Cores > Marcar roda e toque em Testar.",
-				floor(color[1]), floor(color[2]), floor(color[3]), floor(got[1]), floor(got[2]), floor(got[3])), 0)
-		end
+	elseif S.picker.ready then pickColor(color)
 	end
+	if mediaShown then S.mediaWindow.Visible = true end
 end
 
 local function draw()
@@ -2571,55 +2447,93 @@ local function draw()
 			frames(20)
 		end
 		placePill(); pill.Visible = true
+		S.seek, S.seekTo = nil, nil
 		local character = LP.Character
 		local cell = min(rw / S.gw, rh / S.gh)
 		local ox, oy = rx + (rw - S.gw * cell) / 2, ry + (rh - S.gh * cell) / 2
 		local function screen(p) return ox + (p[1] + 0.5) * cell, oy + (p[2] + 0.5) * cell end
-		local total, done, started = 0, 0, os.clock()
-		for _, L in ipairs(S.layers) do total = total + #L.paths end
+		local total, done = 0, 0
+		-- linha do tempo: todos os traços em ordem, com o instante estimado de cada um
+		local jobs, length_, fps = {}, 0, max(20, S.fps)
+		for _, L in ipairs(S.layers) do
+			for _, path in ipairs(L.paths) do
+				local moves = 0
+				for i = 2, #path do
+					local d = max(abs(path[i][1] - path[i-1][1]), abs(path[i][2] - path[i-1][2])) * cell
+					moves = moves + max(1, math.ceil(d / (S.cfg.turbo and 48 or S.speed)))
+				end
+				jobs[#jobs + 1] = { path = path, color = L.color, t = length_ }
+				length_ = length_ + (S.cfg.turbo and (2 * S.cfg.safety + 1 + moves / S.cfg.rate) / fps or 0.11 + S.cfg.pause / 1000 + max(3, moves) / fps)
+			end
+		end
+		total = #jobs
+		local index, current, spent = 1, nil, 0
+		local function timeAt(i) return jobs[i] and jobs[i].t or length_ end
+		local function show()
+			local rate = done > 3 and spent / max(0.1, timeAt(index)) or 1 -- quanto o celular está mais lento que o previsto
+			local left = (length_ - timeAt(index)) * clamp(rate, 0.5, 4)
+			pct.Text = string.format("%d%% · %d:%02d", floor((index - 1) / total * 100), floor(left / 60), floor(left % 60))
+			if not S.scrubbing then
+				local a = timeAt(index) / max(length_, 0.01)
+				seekFill.Size = UDim2.fromScale(a, 1); seekKnob.Position = UDim2.fromScale(a, 0.5)
+			end
+			barFill.Size = UDim2.fromScale((index - 1) / total, 1)
+		end
 		local function alive() return not S.stop and LP.Character == character end
+		local function applySeek()
+			if not (S.seek or S.seekTo) then return end
+			local target = S.seekTo and S.seekTo * length_ or timeAt(index) + S.seek
+			S.seek, S.seekTo = nil, nil
+			local i = 1
+			while i <= total and jobs[i].t < target - 0.001 do i = i + 1 end
+			if i < index and S.cfg.undoRewind and S.undoAt then -- apaga pelo botão Desfazer: 1 traço = 1 toque
+				release()
+				pill.Visible = false
+				for _ = 1, min(index - i, 300) do tap(S.undoAt[1], S.undoAt[2]); if not alive() then break end end
+				pill.Visible = true
+			end
+			index, current = i, nil
+			show()
+		end
 		local function hold() -- true se precisou soltar (pausa ou app em segundo plano)
 			if not (S.paused or not S.focus) then return false end
 			release()
 			pauseBtn.Text = "▶"
-			while (S.paused or not S.focus) and alive() do task.wait(0.1) end
+			while (S.paused or not S.focus) and alive() do applySeek(); task.wait(0.1) end
 			pauseBtn.Text = "II"
 			return true
 		end
 		task.wait(0.3)
-		S.checked = 0
-		local needsPicker = false
-		for _, L in ipairs(S.layers) do if L.color and not L.color.entry then needsPicker = true end end
-		if needsPicker and S.picker.ready and not (S.hexBox and S.hexBox.Parent) then
-			pill.Visible = false
-			if findSwatch() then autoAlign() end
-			pill.Visible = true
-		end
-		for _, L in ipairs(S.layers) do
-			if not alive() then break end
-			chooseColor(L.color)
-			for _, path in ipairs(L.paths) do
-				hold()
-				if not alive() then break end
-				local points = {}
-				for i = 1, #path do points[i] = { screen(path[i]) } end
-				if #points == 1 then points[2] = { points[1][1] + 3, points[1][2] } end
-				local bp, bs, x, y = pill.AbsolutePosition, pill.AbsoluteSize, points[1][1], points[1][2]
-				local over = x >= bp.X - 4 and x <= bp.X + bs.X + 4 and y >= bp.Y - 4 and y <= bp.Y + bs.Y + 4
-				if over then pill.Visible = false end
-				if S.cfg.turbo then turboSwipe(points, alive, hold)
-				else for _ = 1, S.cfg.passes do if alive() then swipe(points, alive, hold) end end end
-				if over then pill.Visible = true end
-				done = done + 1
-				local left = (os.clock() - started) / done * (total - done)
-				pct.Text = string.format("%d%%\n%d:%02d", floor(done / total * 100), floor(left / 60), floor(left % 60))
-				barFill.Size = UDim2.fromScale(done / total, 1)
+		local began = os.clock()
+		while index <= total and alive() do
+			hold(); applySeek()
+			if not alive() or index > total then break end
+			local job = jobs[index]
+			-- janelas nossas saem da frente de onde o dedo virtual vai encostar
+			local points = {}
+			for i = 1, #job.path do points[i] = { screen(job.path[i]) } end
+			if #points == 1 then points[2] = { points[1][1] + 3, points[1][2] } end
+			if job.color ~= current then -- a barra sai da frente do seletor de cores
+				pill.Visible = false
+				chooseColor(job.color); current = job.color
+				pill.Visible = true
 			end
+			local hidden = {}
+			for _, w_ in ipairs({ pill, S.mediaWindow }) do
+				local p, sz, x, y = w_.AbsolutePosition, w_.AbsoluteSize, points[1][1], points[1][2]
+				if w_.Visible and x >= p.X - 4 and x <= p.X + sz.X + 4 and y >= p.Y - 4 and y <= p.Y + sz.Y + 4 then
+					hidden[#hidden + 1] = w_; w_.Visible = false
+				end
+			end
+			if S.cfg.turbo then turboSwipe(points, alive, hold)
+			else for _ = 1, S.cfg.passes do if alive() then swipe(points, alive, hold) end end end
+			for _, w_ in ipairs(hidden) do w_.Visible = true end
+			index = index + 1; done = done + 1
+			spent = os.clock() - began
+			show()
 		end
+		done = index - 1
 		status.Text = done == total and "Desenho concluído." or ("Parado em " .. done .. "/" .. total .. " traços.")
-		if needsPicker and S.picker.ready then
-			status.Text = status.Text .. (S.swatch and (" Cores conferidas: " .. S.checked .. ".") or " Não achei a amostra para conferir as cores: use Marcar amostra.")
-		end
 		if done == total then confetti() end
 	end)
 	release()
@@ -2746,7 +2660,7 @@ do
 		S.preset = name
 		local from = PRESETS[name] or S.custom or S.cfg
 		for k, v in pairs(copy(from)) do
-			if k ~= "turbo" and k ~= "overlap" and k ~= "straight" and k ~= "rate" and k ~= "safety" and k ~= "subject" and k ~= "paint" then S.cfg[k] = v end
+			if k ~= "turbo" and k ~= "overlap" and k ~= "straight" and k ~= "pickButtons" and k ~= "undoRewind" and k ~= "rate" and k ~= "safety" and k ~= "subject" and k ~= "paint" then S.cfg[k] = v end
 		end
 		if not PRESETS[name] then S.custom = copy(S.cfg) end
 		paintAll(); redo()
@@ -2757,8 +2671,9 @@ do
 		toast(S.cfg.turbo and "⚡ Turbo ligado. Use Calibrar toque para conferir o pincel." or "Turbo desligado.")
 	end
 	local page = pages[4]
+	button(page, "🌐 Idioma / Language", UDim2.fromOffset(0, 0), UDim2.fromOffset(268, 28), C.cyan, function() F.help(true) end)
 	for i, name in ipairs({ "Rápido", "Equilíbrio", "Obra-prima", "Personalizado" }) do
-		chipsP[name] = button(page, name, UDim2.fromOffset((i - 1) % 2 * 136, floor((i - 1) / 2) * 32), UDim2.fromOffset(132, 28), C.card, function() preset(name) end)
+		chipsP[name] = button(page, name, UDim2.fromOffset((i - 1) % 2 * 136, 34 + floor((i - 1) / 2) * 32), UDim2.fromOffset(132, 28), C.card, function() preset(name) end)
 	end
 	local function switch(y, text, key, tapped)
 		local row = button(page, "", UDim2.fromOffset(0, y), UDim2.fromOffset(268, 30), C.card, tapped)
@@ -2773,16 +2688,30 @@ do
 			tween(knob, 0.28, { Position = UDim2.fromOffset(on_ and 22 or 2, 2), BackgroundColor3 = on_ and C.text or C.dim }, Enum.EasingStyle.Back)
 		end
 	end
-	switch(68, "⚡ Turbo (desenho mega rápido)", "turbo", toggleTurbo)
+	switch(102, "⚡ Turbo (desenho mega rápido)", "turbo", toggleTurbo)
 	for i, d in ipairs({ { "subject", "Colorir só o personagem" }, { "bg", "Apagar fundo" }, { "flow", "Hachura segue a forma" }, { "seams", "Detalhes claros na roupa" } }) do
-		switch(68 + i * 33, d[2], d[1], function() S.cfg[d[1]] = not S.cfg[d[1]]; custom(); redo() end)
+		switch(102 + i * 33, d[2], d[1], function() S.cfg[d[1]] = not S.cfg[d[1]]; custom(); redo() end)
 	end
-	switch(233, "Turbo sem falhas (mais lento)", "straight", function() S.cfg.straight = not S.cfg.straight; paintAll(); redo() end)
-	label(page, "Direção da pintura", UDim2.fromOffset(0, 269), UDim2.fromOffset(268, 14))
+	switch(267, "Turbo sem falhas (mais lento)", "straight", function() S.cfg.straight = not S.cfg.straight; paintAll(); redo() end)
+	label(page, "Direção da pintura", UDim2.fromOffset(0, 303), UDim2.fromOffset(268, 14))
 	for i, name in ipairs({ "Humana", "Contorno", "Diagonal" }) do
-		dirs[name] = button(page, name, UDim2.fromOffset((i - 1) * 90, 285), UDim2.fromOffset(86, 28), C.card, function() S.cfg.paint = name; custom(); redo() end)
+		dirs[name] = button(page, name, UDim2.fromOffset((i - 1) * 90, 319), UDim2.fromOffset(86, 28), C.card, function() S.cfg.paint = name; custom(); redo() end)
 	end
-	local y = 323
+	switch(353, "Voltar apagando (Desfazer do jogo)", "undoRewind", function()
+		S.cfg.undoRewind = not S.cfg.undoRewind; paintAll(); save()
+		if S.cfg.undoRewind and not S.undoAt then toast("Agora toque em Marcar botão Desfazer.") end
+	end)
+	button(page, "Marcar botão Desfazer", UDim2.fromOffset(0, 386), UDim2.fromOffset(268, 28), C.card, function()
+		task.spawn(function()
+			panel.Visible = false; canvas.Visible = false
+			local _, wait, finishTap = captureTap("Toque no botão DESFAZER do jogo")
+			local at = wait(12)
+			finishTap()
+			panel.Visible = true; canvas.Visible = true
+			if at then S.undoAt = { at.X, at.Y }; save(); toast("Desfazer marcado.") end
+		end)
+	end)
+	local y = 422
 	for _, d in ipairs({
 		{ "rate", "Turbo: movimentos por quadro", 1, 6, true }, { "safety", "Turbo: folga entre traços", 1, 4, true },
 		{ "overlap", "Turbo: sobrepor linhas (%)", 0, 50, true },
@@ -2809,9 +2738,12 @@ end
 ---------------------------------------------------------------- galeria: busca imagens sem sair do jogo
 do
 	local source, first, gen, count, chipsG = "Pinterest", 1, 0, 0, {}
+	local STYLES = { { "Fofo", "cute kawaii" }, { "Clean art", "clean art simple flat color" }, { "Line art", "lineart black and white outline" },
+		{ "Anime", "anime art" }, { "Chibi", "chibi" }, { "Pixel art", "pixel art" }, { "Desenho fácil", "easy drawing" },
+		{ "Aesthetic", "aesthetic art" }, { "Preto e branco", "black and white" }, { "Realista", "realistic drawing" } }
 	local chosen, similar, close, hide
 	local win, open = nil, nil
-	win, open, hide = window("Buscar imagens", "Toque para usar  ·  ≈ traz parecidas  ·  busca segura", 440, 322, UDim2.fromScale(0.5, 0.5), function() close() end)
+	win, open, hide = window("Buscar imagens", "Toque para usar  ·  ≈ traz parecidas  ·  busca segura", 440, 356, UDim2.fromScale(0.5, 0.5), function() close() end)
 	local box = make("Frame", { Position = UDim2.fromOffset(12, 54), Size = UDim2.fromOffset(312, 32), BackgroundColor3 = C.card, BorderSizePixel = 0 }, win)
 	round(box, 16)
 	label(box, "🔎", UDim2.fromOffset(12, 0), UDim2.fromOffset(20, 32), C.dim, 13)
@@ -2820,12 +2752,12 @@ do
 		TextXAlignment = Enum.TextXAlignment.Left, ClearTextOnFocus = false }, box)
 	local seg = make("Frame", { Position = UDim2.fromOffset(12, 92), Size = UDim2.fromOffset(180, 28), BackgroundColor3 = C.card, BorderSizePixel = 0 }, win)
 	round(seg, 14)
-	local grid = make("ScrollingFrame", { Position = UDim2.fromOffset(12, 126), Size = UDim2.fromOffset(418, 156), BackgroundTransparency = 1,
+	local grid = make("ScrollingFrame", { Position = UDim2.fromOffset(12, 160), Size = UDim2.fromOffset(418, 156), BackgroundTransparency = 1,
 		BorderSizePixel = 0, ScrollBarThickness = 3, ScrollBarImageColor3 = C.pink, CanvasSize = UDim2.fromOffset(0, 0) }, win)
 	make("UIGridLayout", { CellSize = UDim2.fromOffset(98, 98), CellPadding = UDim2.fromOffset(7, 7), SortOrder = Enum.SortOrder.LayoutOrder }, grid)
-	local hint = label(win, "Busque um tema para começar ✨", UDim2.fromOffset(12, 180), UDim2.fromOffset(416, 40), C.dim, 13)
+	local hint = label(win, "Busque um tema para começar ✨", UDim2.fromOffset(12, 214), UDim2.fromOffset(416, 40), C.dim, 13)
 	hint.TextXAlignment = Enum.TextXAlignment.Center
-	local info = label(win, "", UDim2.fromOffset(16, 286), UDim2.fromOffset(290, 28))
+	local info = label(win, "", UDim2.fromOffset(16, 320), UDim2.fromOffset(290, 28))
 	function close()
 		gen = gen + 1
 		hide()
@@ -2859,6 +2791,9 @@ do
 		tween(cell, 0.35, { ImageTransparency = 0 })
 	end
 	local function bing(q, from)
+		for _, f in ipairs(STYLES) do
+			if S.filters[f[1]] then q = q .. " " .. f[2] end
+		end
 		local body = fetch("https://www.bing.com/images/async?q=" .. HttpService:UrlEncode(q .. (source == "Pinterest" and " pinterest" or "")) .. "&first=" .. from .. "&count=24&adlt=strict&mmasync=1",
 			{ ["User-Agent"] = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120 Safari/537.36", ["Cookie"] = "SRCHHPGUSR=ADLT=STRICT" })
 		local list = parseBing(body)
@@ -2895,7 +2830,7 @@ do
 		end
 	end
 	local function search(more)
-		if query.Text:match("^%s*$") then info.Text = "Escreva o que procurar."; return end
+		if query.Text:match("^%s*$") and not next(S.filters) then info.Text = "Escreva o que procurar."; return end
 		gen = gen + 1
 		local id = gen
 		if not more then empty() end
@@ -2950,6 +2885,19 @@ do
 		end)
 	end
 	button(win, "Buscar", UDim2.fromOffset(330, 54), UDim2.fromOffset(98, 32), C.cyan, function() search(false) end)
+	do
+		local row = make("ScrollingFrame", { Position = UDim2.fromOffset(12, 126), Size = UDim2.fromOffset(418, 30), BackgroundTransparency = 1,
+			BorderSizePixel = 0, ScrollBarThickness = 0, CanvasSize = UDim2.fromOffset(#STYLES * 98, 0), ScrollingDirection = Enum.ScrollingDirection.X }, win)
+		for i, f in ipairs(STYLES) do
+			local chip
+			chip = button(row, f[1], UDim2.fromOffset((i - 1) * 98, 1), UDim2.fromOffset(92, 26), S.filters[f[1]] and C.pink or C.card, function()
+				S.filters[f[1]] = not S.filters[f[1]] or nil
+				tween(chip, 0.2, { BackgroundColor3 = S.filters[f[1]] and C.pink or C.card })
+				save()
+				if query.Text ~= "" then search(false) end
+			end)
+		end
+	end
 	for i, name in ipairs({ "Pinterest", "Web" }) do
 		chipsG[name] = button(seg, name, UDim2.fromOffset(2 + (i - 1) * 89, 2), UDim2.fromOffset(87, 24), name == source and C.pink or C.card, function()
 			source = name
@@ -2965,7 +2913,7 @@ do
 			else info.Text = "A área de transferência não tem um link." end
 		end)
 	end
-	button(win, "Mais  ↓", UDim2.fromOffset(318, 286), UDim2.fromOffset(110, 28), C.card, function() search(true) end)
+	button(win, "Mais  ↓", UDim2.fromOffset(318, 320), UDim2.fromOffset(110, 28), C.card, function() search(true) end)
 	on(query.FocusLost, function(enter) if enter then search(false) end end)
 	function F.gallery()
 		panel.Visible = false; canvas.Visible = false
@@ -3077,7 +3025,6 @@ do
 		for name, b in pairs(kindButtons) do tween(b, 0.2, { BackgroundColor3 = name == P.kind and C.pink or C.card }) end
 	end
 	local function setKind(k)
-		S.swatch = nil
 		P = { kind = k, off = k == "disco" and 0.25 or 0, dir = k == "disco" and -1 or 1, open = P.open, ok = P.ok }
 		markers(true); place(); refreshKinds(); paintDots()
 	end
@@ -3127,58 +3074,63 @@ do
 	btn(294, 90, 50, "⇆", C.card, function() P.dir = -P.dir; paintDots() end)
 	btn(184, 124, 78, "Saturação", C.card, function() P.flipS = not P.flipS; paintDots(); toast("Saturação invertida.") end)
 	btn(266, 124, 78, "Brilho", C.card, function() P.flipV = not P.flipV; toast("Brilho invertido.") end)
-	btn(184, 158, 160, "👁 Marcar amostra de cor", C.card, function()
-		task.spawn(function()
-			read(); show(false)
-			local at = capture("Toque no quadradinho que mostra a cor ATUAL do jogo")
-			local found
-			if at then
-				for _, o in ipairs(LP.PlayerGui:GetGuiObjectsAtPosition(at[1], at[2])) do
-					if colorOf(o) then found = o; break end
-				end
-			end
-			S.swatch = found
-			show(true)
-			toast(found and "Amostra marcada: agora o script confere cada cor." or "Não li cor nesse ponto.")
-		end)
-	end)
+	local useButtons
+	local function paintUse()
+		useButtons.Text = "Abrir/confirmar: " .. (S.cfg.pickButtons and "LIGADO" or "desligado")
+		tween(useButtons, 0.2, { BackgroundColor3 = S.cfg.pickButtons and C.pink or C.card })
+	end
+	useButtons = btn(184, 158, 160, "", C.card, function() S.cfg.pickButtons = not S.cfg.pickButtons; paintUse(); save() end)
+	paintUse()
 	local function mark(key, prompt)
 		task.spawn(function()
 			read(); show(false)
-			P[key] = capture(prompt)
+			local at = capture(prompt)
+			local inside = false
+			for name in pairs(used()) do
+				local r = P[name]
+				if at and r and at[1] >= r.x and at[1] <= r.x + r.w and at[2] >= r.y and at[2] <= r.y + r.h then inside = true end
+			end
+			P[key] = (not inside) and at or nil
 			show(true)
-			toast(P[key] and "Botão marcado." or "Nada marcado: esse passo será pulado.")
+			if inside then toast("Esse botão está em cima da roda de cores e mudaria a cor. Não salvei.")
+			else
+				if P[key] then S.cfg.pickButtons = true; paintUse(); save() end
+				toast(P[key] and "Botão marcado." or "Nada marcado: esse passo será pulado.")
+			end
 		end)
 	end
 	btn(184, 192, 78, "Abrir", C.card, function() mark("open", "Toque no botão que ABRE as cores") end)
 	btn(266, 192, 78, "Confirmar ✓", C.card, function() mark("ok", "Toque no botão que CONFIRMA a cor") end)
-	button(win, "Testar e alinhar", UDim2.fromOffset(12, 240), UDim2.fromOffset(160, 36), C.cyan, function()
+	-- se o jogo mostra o código #RRGGBB, o teste confere a cor
+	local function readHex()
+		for _, o in ipairs(LP.PlayerGui:GetDescendants()) do
+			if (o:IsA("TextLabel") or o:IsA("TextBox") or o:IsA("TextButton")) and shown(o) then
+				local r, g, b = o.Text:match("^%s*#(%x%x)(%x%x)(%x%x)%s*$")
+				if r then return { tonumber(r, 16), tonumber(g, 16), tonumber(b, 16) } end
+			end
+		end
+	end
+	button(win, "Testar R·G·B", UDim2.fromOffset(12, 240), UDim2.fromOffset(160, 36), C.card, function()
 		task.spawn(function()
 			if S.busy or S.drawing then return end
 			S.busy = true
 			read(); show(false)
-			local message
+			local message = "Confira no jogo se passou por vermelho, verde e azul."
 			local ok, err = pcall(function()
 				if not S.calib then assert(calibrate(), "toque não calibrado") end
-				S.swatch = S.swatch and S.swatch.Parent and S.swatch or nil
-				if not findSwatch() then
-					message = "Não vi a cor mudar. Ajuste os marcadores ou use Marcar amostra."
-					return
+				pickColor({ 255, 0, 0 }); task.wait(0.6)
+				local got = readHex()
+				if got and (P.kind == "anel" or P.kind == "svbarra") and got[1] > 120 and got[2] > 120 then
+					P.flipS = not P.flipS
+					pickColor({ 255, 0, 0 }); task.wait(0.6)
 				end
-				local aligned = autoAlign()
-				local parts = {}
-				for _, c in ipairs({ { "verm.", { 255, 0, 0 } }, { "verde", { 0, 255, 0 } }, { "azul", { 0, 0, 255 } } }) do
-					local matched = pickColor(c[2])
-					parts[#parts + 1] = c[1] .. (matched and " ✓" or " ✗")
-				end
-				paintDots()
-				message = (aligned and "Alinhado sozinho. " or "") .. table.concat(parts, "  ")
+				for _, c in ipairs({ { 0, 255, 0 }, { 0, 0, 255 } }) do pickColor(c); task.wait(0.8) end
+				local last = readHex()
+				if last then message = string.format("O jogo marcou #%02X%02X%02X (esperado #0000FF).", last[1], last[2], last[3]) end
 			end)
 			S.busy = false
 			show(true)
-			message = ok and message or "Teste falhou: " .. tostring(err):gsub("^.-:%d+: ", "")
-			status.Text = message
-			toast(message)
+			toast(ok and message or "Teste falhou: " .. tostring(err):gsub("^.-:%d+: ", ""))
 		end)
 	end)
 	button(win, "Salvar e usar", UDim2.fromOffset(184, 240), UDim2.fromOffset(160, 36), C.yellow, function()
@@ -3203,6 +3155,443 @@ do
 		refreshKinds(); show(true)
 	end
 end
+
+---------------------------------------------------------------- música e vídeos
+do
+	local win, open, hide
+	win, open, hide = window("Música e vídeo", "Toca enquanto desenha", 400, 312, UDim2.new(0.5, 0, 0.5, 0), function() hide() end)
+	S.mediaWindow = win
+	local sound = make("Sound", { Volume = 0.5 }, gui)
+	local source, list, index, turn, mode = "Audius", {}, 0, 0, "music"
+	local box = make("TextBox", { Position = UDim2.fromOffset(12, 54), Size = UDim2.fromOffset(280, 30), BackgroundColor3 = C.card, TextColor3 = C.text,
+		PlaceholderText = "Procurar música ou artista", PlaceholderColor3 = C.dim, Text = "", Font = Enum.Font.Gotham, TextSize = 12, ClearTextOnFocus = false }, win)
+	round(box, 15)
+	local rows = make("ScrollingFrame", { Position = UDim2.fromOffset(12, 122), Size = UDim2.fromOffset(376, 124), BackgroundTransparency = 1,
+		BorderSizePixel = 0, ScrollBarThickness = 3, CanvasSize = UDim2.fromOffset(0, 0) }, win)
+	local video = make("VideoFrame", { Position = UDim2.fromOffset(12, 122), Size = UDim2.fromOffset(376, 124), BackgroundColor3 = Color3.new(0, 0, 0), BorderSizePixel = 0, Visible = false }, win)
+	local now = label(win, "", UDim2.fromOffset(16, 250), UDim2.fromOffset(372, 16), C.text, 11)
+	local bar = make("Frame", { Position = UDim2.fromOffset(16, 268), Size = UDim2.fromOffset(368, 4), BackgroundColor3 = C.card, BorderSizePixel = 0 }, win)
+	local fill = make("Frame", { Size = UDim2.fromScale(0, 1), BackgroundColor3 = C.pink, BorderSizePixel = 0 }, bar)
+	local function json(url) return HttpService:JSONDecode((fetch(url))) end
+	local function play(i)
+		local item = list[i]
+		if not item then return end
+		index, turn = i, turn + 1
+		local mine = turn
+		if not canAsset then now.Text = "Este executor não toca arquivos (getcustomasset)."; return end
+		now.Text = "Baixando..."
+		task.spawn(function()
+			local ok = pcall(function()
+				if mode == "video" then
+					video.Video = getcustomasset(item.file); video:Play()
+				else
+					local data = fetch(item.url)
+					local file = FOLDER .. "/musica_" .. mine .. ".mp3"
+					writefile(file, data)
+					if mine ~= turn then return end
+					sound.SoundId = getcustomasset(file); sound:Play()
+					if delfile and S.lastSong then pcall(delfile, S.lastSong) end
+					S.lastSong = file
+				end
+			end)
+			if mine == turn then now.Text = ok and ("♪ " .. item.title) or "Não consegui tocar essa. Tente outra." end
+		end)
+	end
+	local function fill_(items)
+		list, index = items, 0
+		for _, c in ipairs(rows:GetChildren()) do if c:IsA("TextButton") then c:Destroy() end end
+		for i, item in ipairs(items) do
+			local row = button(rows, "", UDim2.fromOffset(0, (i - 1) * 30), UDim2.fromOffset(368, 27), C.card, function() play(i) end)
+			label(row, item.title, UDim2.fromOffset(10, 0), UDim2.new(1, -60, 1, 0), C.text, 11).TextTruncate = Enum.TextTruncate.AtEnd
+			label(row, item.time or "", UDim2.new(1, -44, 0, 0), UDim2.fromOffset(40, 27), C.dim, 10)
+		end
+		rows.CanvasSize = UDim2.fromOffset(0, #items * 30)
+	end
+	local function clock(t) t = tonumber(t) or 0; return string.format("%d:%02d", floor(t / 60), floor(t % 60)) end
+	local function search()
+		if box.Text:match("^%s*$") then return end
+		now.Text = "Procurando..."
+		task.spawn(function()
+			local ok, items = pcall(function()
+				local q, out = HttpService:UrlEncode(box.Text), {}
+				if source == "Audius" then -- faixas completas de artistas independentes
+					for _, t in ipairs(json("https://api.audius.co/v1/tracks/search?query=" .. q .. "&app_name=AtelieAutoDraw").data or {}) do
+						out[#out + 1] = { title = t.title .. " · " .. (t.user and t.user.name or ""), time = clock(t.duration),
+							url = "https://api.audius.co/v1/tracks/" .. t.id .. "/stream?app_name=AtelieAutoDraw" }
+						if #out >= 25 then break end
+					end
+				else -- músicas famosas: o Deezer só libera prévia de 30 segundos
+					for _, t in ipairs(json("https://api.deezer.com/search?limit=25&q=" .. q).data or {}) do
+						if t.preview and t.preview ~= "" then out[#out + 1] = { title = t.title .. " · " .. (t.artist and t.artist.name or ""), time = "0:30", url = t.preview } end
+					end
+				end
+				return out
+			end)
+			if ok and #items > 0 then fill_(items); now.Text = "Toque numa música." else now.Text = "Nada encontrado ou a busca falhou." end
+		end)
+	end
+	button(win, "Buscar", UDim2.fromOffset(298, 54), UDim2.fromOffset(90, 30), C.cyan, search)
+	on(box.FocusLost, function(enter) if enter then search() end end)
+	local tabs_ = {}
+	local function choose(name)
+		mode = name == "Vídeos" and "video" or "music"
+		if name ~= "Vídeos" then source = name end
+		for k, b in pairs(tabs_) do tween(b, 0.2, { BackgroundColor3 = k == name and C.pink or C.card }) end
+		rows.Visible = mode == "music"; video.Visible = mode == "video"
+		if mode == "video" then
+			pcall(function() sound:Pause() end)
+			local items = {}
+			if canAsset and listfiles then
+				pcall(function()
+					if not isfolder(FOLDER .. "/videos") then makefolder(FOLDER .. "/videos") end
+					for _, f in ipairs(listfiles(FOLDER .. "/videos")) do
+						if f:lower():match("%.webm$") then items[#items + 1] = { file = f, title = f:match("[^/\\]+$") } end
+					end
+				end)
+			end
+			list, index = items, 0
+			if #items > 0 then play(1) else now.Text = "Coloque vídeos .webm em atelie_autodraw/videos" end
+		else
+			pcall(function() video:Pause() end)
+			fill_({}); now.Text = name == "Audius" and "Músicas completas de artistas independentes." or "Prévias de 30 s de músicas famosas."
+		end
+	end
+	for i, name in ipairs({ "Audius", "Deezer 30s", "Vídeos" }) do
+		tabs_[name] = button(win, name, UDim2.fromOffset(12 + (i - 1) * 126, 90), UDim2.fromOffset(122, 26), C.card, function() choose(name) end)
+	end
+	local function toggle()
+		pcall(function()
+			if mode == "video" then
+				if video.Playing then video:Pause() else video:Play() end
+			elseif sound.IsPlaying then sound:Pause()
+			else sound:Resume() end
+		end)
+	end
+	button(win, "⏮", UDim2.fromOffset(12, 278), UDim2.fromOffset(60, 26), C.card, function() play(index - 1) end)
+	button(win, "⏯", UDim2.fromOffset(78, 278), UDim2.fromOffset(60, 26), C.cyan, toggle)
+	button(win, "⏭", UDim2.fromOffset(144, 278), UDim2.fromOffset(60, 26), C.card, function() play(index + 1) end)
+	button(win, "🔉 −", UDim2.fromOffset(262, 278), UDim2.fromOffset(60, 26), C.card, function() sound.Volume = max(0, sound.Volume - 0.15); video.Volume = sound.Volume end)
+	button(win, "🔊 +", UDim2.fromOffset(328, 278), UDim2.fromOffset(60, 26), C.card, function() sound.Volume = min(1.5, sound.Volume + 0.15); video.Volume = sound.Volume end)
+	on(sound.Ended, function() play(index + 1) end)
+	on(video.Ended, function() play(index < #list and index + 1 or 1) end)
+	on(RunService.RenderStepped, function()
+		if win.Visible then
+			local p = mode == "video" and video or sound
+			local len = tonumber(p.TimeLength) or 0
+			if len > 0 then fill.Size = UDim2.fromScale(clamp((tonumber(p.TimePosition) or 0) / len, 0, 1), 1) end
+		end
+	end)
+	tabs_.Audius.BackgroundColor3 = C.pink
+	now.Text = "Músicas completas de artistas independentes."
+	S.media = function()
+		if win.Visible then hide()
+		else
+			open()
+			if S.drawing then -- encosta na lateral para não cobrir a área de desenho
+				local x = rect()
+				win.Position = UDim2.fromOffset(x > view.X / 2 and 206 or view.X - 206, view.Y / 2)
+			end
+		end
+	end
+end
+
+---------------------------------------------------------------- idiomas
+local LANGS = { { "pt", "Português" }, { "en", "English" }, { "es", "Español" }, { "fr", "Français" }, { "de", "Deutsch" }, { "ru", "Русский" },
+	{ "tr", "Türkçe" }, { "id", "Indonesia" }, { "vi", "Tiếng Việt" }, { "th", "ไทย" }, { "fil", "Filipino" } }
+local translateAll
+do
+	-- chave em português | en | es | fr | de | ru | tr | id | vi | th | fil
+	local DICT, order_ = {}, { "en", "es", "fr", "de", "ru", "tr", "id", "vi", "th", "fil" }
+	for line in ([==[
+Imagem|Image|Imagen|Image|Bild|Картинка|Görsel|Gambar|Ảnh|รูปภาพ|Larawan
+Tela|Canvas|Lienzo|Toile|Leinwand|Холст|Tuval|Kanvas|Khung vẽ|ผืนผ้าใบ|Canvas
+Cores|Colors|Colores|Couleurs|Farben|Цвета|Renkler|Warna|Màu|สี|Kulay
+Ajustes|Settings|Ajustes|Réglages|Optionen|Настройки|Ayarlar|Setelan|Cài đặt|ตั้งค่า|Settings
+Carregar|Load|Cargar|Charger|Laden|Загрузить|Yükle|Muat|Tải|โหลด|I-load
+🔎 Buscar imagens|🔎 Search images|🔎 Buscar imágenes|🔎 Chercher images|🔎 Bilder suchen|🔎 Поиск картинок|🔎 Görsel ara|🔎 Cari gambar|🔎 Tìm ảnh|🔎 ค้นหารูป|🔎 Maghanap
+Contorno|Outline|Contorno|Contour|Umriss|Контур|Kontur|Garis|Viền|เส้นขอบ|Balangkas
+Arte|Art|Arte|Art|Kunst|Арт|Sanat|Seni|Nghệ thuật|อาร์ต|Sining
+Sólido|Solid|Sólido|Plein|Fläche|Заливка|Dolu|Padat|Đặc|ทึบ|Solido
+Colorido|Color|A color|Couleur|Farbig|Цветной|Renkli|Berwarna|Có màu|สีเต็ม|May kulay
+Desenhar|Draw|Dibujar|Dessiner|Zeichnen|Рисовать|Çiz|Gambar|Vẽ|วาด|Iguhit
+Detectar jogo|Detect game|Detectar juego|Détecter jeu|Spiel erkennen|Найти холст|Oyunu algıla|Deteksi game|Nhận diện game|ตรวจหาเกม|Tukuyin laro
+Calibrar toque|Calibrate touch|Calibrar toque|Calibrer|Kalibrieren|Калибровка|Kalibre et|Kalibrasi|Hiệu chỉnh|ปรับเทียบ|I-calibrate
+Achar paleta|Find palette|Buscar paleta|Trouver palette|Palette finden|Найти палитру|Palet bul|Cari palet|Tìm bảng màu|หาจานสี|Hanapin palette
+Marcar cor|Mark color|Marcar color|Marquer couleur|Farbe markieren|Отметить цвет|Renk işaretle|Tandai warna|Đánh dấu màu|เลือกสี|Markahan kulay
+Marcar campo HEX|Mark HEX box|Marcar campo HEX|Marquer champ HEX|HEX-Feld wählen|Поле HEX|HEX kutusu|Tandai HEX|Chọn ô HEX|ช่อง HEX|Markahan HEX
+Limpar cores|Clear colors|Borrar colores|Effacer couleurs|Farben löschen|Сбросить цвета|Renkleri sil|Hapus warna|Xóa màu|ล้างสี|Burahin kulay
+⭕ Marcar roda de cores do jogo|⭕ Mark game color wheel|⭕ Marcar rueda de colores|⭕ Marquer roue des couleurs|⭕ Farbrad markieren|⭕ Отметить палитру игры|⭕ Renk çarkını işaretle|⭕ Tandai roda warna|⭕ Đánh dấu vòng màu|⭕ เลือกวงล้อสี|⭕ Markahan color wheel
+Sensibilidade do traço|Line sensitivity|Sensibilidad del trazo|Sensibilité du trait|Linienempfindlichkeit|Чувствительность линий|Çizgi hassasiyeti|Sensitivitas garis|Độ nhạy nét|ความไวของเส้น|Sensitivity ng linya
+Tamanho do desenho|Drawing size|Tamaño del dibujo|Taille du dessin|Bildgröße|Размер рисунка|Çizim boyutu|Ukuran gambar|Kích thước|ขนาดภาพ|Laki ng guhit
+Espessura do pincel (px)|Brush size (px)|Grosor del pincel (px)|Taille du pinceau (px)|Pinselgröße (px)|Толщина кисти (px)|Fırça boyutu (px)|Ukuran kuas (px)|Cỡ cọ (px)|ขนาดแปรง (px)|Laki ng brush (px)
+Velocidade|Speed|Velocidad|Vitesse|Tempo|Скорость|Hız|Kecepatan|Tốc độ|ความเร็ว|Bilis
+Quantidade de cores|Number of colors|Cantidad de colores|Nombre de couleurs|Farbanzahl|Число цветов|Renk sayısı|Jumlah warna|Số màu|จำนวนสี|Dami ng kulay
+Rápido|Fast|Rápido|Rapide|Schnell|Быстро|Hızlı|Cepat|Nhanh|เร็ว|Mabilis
+Equilíbrio|Balanced|Equilibrado|Équilibré|Ausgewogen|Баланс|Dengeli|Seimbang|Cân bằng|สมดุล|Balanse
+Obra-prima|Masterpiece|Obra maestra|Chef-d’œuvre|Meisterwerk|Шедевр|Başyapıt|Mahakarya|Kiệt tác|ผลงานเอก|Obra maestra
+Personalizado|Custom|Personalizado|Personnalisé|Eigene|Свои|Özel|Kustom|Tùy chỉnh|กำหนดเอง|Custom
+⚡ Turbo (desenho mega rápido)|⚡ Turbo (mega fast)|⚡ Turbo (súper rápido)|⚡ Turbo (ultra rapide)|⚡ Turbo (super schnell)|⚡ Турбо|⚡ Turbo (çok hızlı)|⚡ Turbo (super cepat)|⚡ Turbo (siêu nhanh)|⚡ เทอร์โบ|⚡ Turbo (sobrang bilis)
+Colorir só o personagem|Color character only|Colorear solo personaje|Colorier le personnage|Nur Figur färben|Красить только героя|Sadece karakteri boya|Warnai karakter saja|Chỉ tô nhân vật|ระบายเฉพาะตัวละคร|Karakter lang
+Apagar fundo|Remove background|Quitar fondo|Effacer le fond|Hintergrund weg|Убрать фон|Arka planı sil|Hapus latar|Xóa nền|ลบพื้นหลัง|Alisin background
+Hachura segue a forma|Shading follows shape|Trazos siguen la forma|Hachures suivent la forme|Schraffur folgt Form|Штрихи по форме|Tarama şekli izler|Arsiran ikut bentuk|Nét theo hình|แรเงาตามรูป|Sunod sa hugis
+Detalhes claros na roupa|Light clothing details|Detalles claros en ropa|Détails clairs|Helle Details|Светлые детали|Açık detaylar|Detail terang|Chi tiết sáng|รายละเอียดสว่าง|Maliwanag na detalye
+Turbo sem falhas (mais lento)|Gap-free turbo (slower)|Turbo sin huecos (más lento)|Turbo sans trous (plus lent)|Lückenlos (langsamer)|Без пропусков (медленнее)|Boşluksuz (yavaş)|Tanpa celah (lambat)|Không hở (chậm hơn)|ไม่มีช่องว่าง (ช้ากว่า)|Walang puwang (mabagal)
+Voltar apagando (Desfazer do jogo)|Rewind with game Undo|Retroceder con Deshacer|Reculer avec Annuler|Zurück mit Rückgängig|Откат кнопкой отмены|Geri Al ile sar|Mundur pakai Undo|Tua lại bằng Hoàn tác|ย้อนด้วยปุ่ม Undo|Bumalik gamit Undo
+Marcar botão Desfazer|Mark Undo button|Marcar botón Deshacer|Marquer bouton Annuler|Rückgängig markieren|Отметить отмену|Geri Al düğmesi|Tandai tombol Undo|Chọn nút Hoàn tác|เลือกปุ่ม Undo|Markahan Undo
+Direção da pintura|Paint direction|Dirección de pintura|Sens de peinture|Malrichtung|Направление мазков|Boyama yönü|Arah warna|Hướng tô|ทิศทางระบาย|Direksyon
+Humana|Human|Humana|Humaine|Natürlich|Живое|Doğal|Alami|Tự nhiên|ธรรมชาติ|Natural
+Diagonal|Diagonal|Diagonal|Diagonale|Diagonal|Диагональ|Çapraz|Diagonal|Chéo|แนวทแยง|Pahilis
+Turbo: movimentos por quadro|Turbo: moves per frame|Turbo: movimientos por cuadro|Turbo : pas par image|Turbo: Züge pro Frame|Турбо: шагов за кадр|Turbo: kare başı hareket|Turbo: gerak per frame|Turbo: bước mỗi khung|เทอร์โบ: ก้าวต่อเฟรม|Turbo: galaw bawat frame
+Turbo: folga entre traços|Turbo: stroke gap|Turbo: pausa entre trazos|Turbo : écart entre traits|Turbo: Strichpause|Турбо: пауза|Turbo: çizgi arası|Turbo: jeda garis|Turbo: nghỉ giữa nét|เทอร์โบ: เว้นเส้น|Turbo: pagitan
+Turbo: sobrepor linhas (%)|Turbo: line overlap (%)|Turbo: superponer líneas (%)|Turbo : chevauchement (%)|Turbo: Überlappung (%)|Турбо: перекрытие (%)|Turbo: bindirme (%)|Turbo: tumpang garis (%)|Turbo: chồng nét (%)|เทอร์โบ: ซ้อนเส้น (%)|Turbo: patong (%)
+Resolução da imagem (px)|Image resolution (px)|Resolución (px)|Résolution (px)|Auflösung (px)|Разрешение (px)|Çözünürlük (px)|Resolusi (px)|Độ phân giải (px)|ความละเอียด (px)|Resolution (px)
+Suavização das curvas|Curve smoothing|Suavizado de curvas|Lissage des courbes|Kurvenglättung|Сглаживание|Eğri yumuşatma|Kehalusan kurva|Làm mượt|ความเนียนเส้น|Pakinis ng kurba
+Tremor de mão humana|Hand shake|Temblor de mano|Tremblement|Handzittern|Дрожание руки|El titremesi|Getaran tangan|Rung tay|มือสั่น|Panginginig
+Ritmo natural (freia nas pontas)|Natural rhythm|Ritmo natural|Rythme naturel|Natürlicher Rhythmus|Естественный ритм|Doğal ritim|Ritme alami|Nhịp tự nhiên|จังหวะธรรมชาติ|Natural na ritmo
+Ignorar riscos pequenos|Skip tiny strokes|Ignorar trazos pequeños|Ignorer petits traits|Kleine Striche weglassen|Пропуск мелких штрихов|Küçük çizgileri atla|Abaikan garis kecil|Bỏ nét nhỏ|ข้ามเส้นเล็ก|Laktawan maliliit
+Corte do preto|Black cutoff|Umbral de negro|Seuil du noir|Schwarzschwelle|Порог чёрного|Siyah eşiği|Batas hitam|Ngưỡng đen|ระดับสีดำ|Antas ng itim
+Espaço do preenchimento (%)|Fill spacing (%)|Espaciado de relleno (%)|Espacement (%)|Füllabstand (%)|Шаг заливки (%)|Dolgu aralığı (%)|Jarak isian (%)|Khoảng tô (%)|ระยะเติมสี (%)|Pagitan ng punô (%)
+Sombreado em hachura|Hatch shading|Sombreado|Ombrage|Schattierung|Штриховка|Tarama gölge|Arsiran|Đổ bóng|แรเงา|Pagsasalitan
+Limpar ruído da foto|Denoise photo|Quitar ruido|Réduire le bruit|Rauschen entfernen|Убрать шум|Gürültü azalt|Kurangi noise|Khử nhiễu|ลดนอยส์|Alisin noise
+Pausa entre traços (ms)|Pause between strokes (ms)|Pausa entre trazos (ms)|Pause entre traits (ms)|Strichpause (ms)|Пауза (мс)|Çizgi arası (ms)|Jeda garis (ms)|Nghỉ giữa nét (ms)|พักระหว่างเส้น (ms)|Pahinga (ms)
+Passadas por traço|Passes per stroke|Pasadas por trazo|Passages par trait|Durchgänge|Проходы|Geçiş sayısı|Ulangan per garis|Số lượt mỗi nét|จำนวนรอบ|Ulit bawat linya
+Buscar imagens|Search images|Buscar imágenes|Chercher des images|Bilder suchen|Поиск картинок|Görsel ara|Cari gambar|Tìm ảnh|ค้นหารูป|Maghanap ng larawan
+Toque para usar  ·  ≈ traz parecidas  ·  busca segura|Tap to use · ≈ similar · safe search|Toca para usar · ≈ similares · búsqueda segura|Touchez · ≈ similaires · filtre sûr|Antippen · ≈ ähnliche · sicher|Нажмите · ≈ похожие · безопасно|Dokun · ≈ benzer · güvenli|Ketuk · ≈ mirip · aman|Chạm · ≈ tương tự · an toàn|แตะใช้ · ≈ คล้ายกัน · ปลอดภัย|Pindutin · ≈ katulad · ligtas
+Busque um tema para começar ✨|Search a theme to start ✨|Busca un tema ✨|Cherchez un thème ✨|Suche ein Thema ✨|Найдите тему ✨|Bir tema ara ✨|Cari tema ✨|Tìm chủ đề ✨|ค้นหาหัวข้อ ✨|Maghanap ng tema ✨
+Buscar|Search|Buscar|Chercher|Suchen|Найти|Ara|Cari|Tìm|ค้นหา|Hanap
+≈ Parecidas|≈ Similar|≈ Similares|≈ Similaires|≈ Ähnliche|≈ Похожие|≈ Benzer|≈ Mirip|≈ Tương tự|≈ คล้ายกัน|≈ Katulad
+Mais  ↓|More  ↓|Más  ↓|Plus  ↓|Mehr  ↓|Ещё  ↓|Daha  ↓|Lagi  ↓|Thêm  ↓|เพิ่ม  ↓|Iba pa  ↓
+Fofo|Cute|Tierno|Mignon|Süß|Милое|Sevimli|Imut|Dễ thương|น่ารัก|Cute
+Desenho fácil|Easy drawing|Dibujo fácil|Dessin facile|Einfach|Простое|Kolay çizim|Gambar mudah|Dễ vẽ|วาดง่าย|Madaling guhit
+Preto e branco|Black & white|Blanco y negro|Noir et blanc|Schwarz-Weiß|Чёрно-белое|Siyah beyaz|Hitam putih|Đen trắng|ขาวดำ|Itim at puti
+Realista|Realistic|Realista|Réaliste|Realistisch|Реализм|Gerçekçi|Realistis|Chân thực|สมจริง|Makatotohanan
+Cores do jogo|Game colors|Colores del juego|Couleurs du jeu|Spielfarben|Цвета игры|Oyun renkleri|Warna game|Màu trong game|สีของเกม|Kulay ng laro
+🎯 Vermelho e verde|🎯 Red and green|🎯 Rojo y verde|🎯 Rouge et vert|🎯 Rot und Grün|🎯 Красный и зелёный|🎯 Kırmızı ve yeşil|🎯 Merah dan hijau|🎯 Đỏ và xanh lá|🎯 แดงและเขียว|🎯 Pula at berde
+Saturação|Saturation|Saturación|Saturation|Sättigung|Насыщенность|Doygunluk|Saturasi|Bão hòa|ความอิ่มสี|Saturation
+Brilho|Brightness|Brillo|Luminosité|Helligkeit|Яркость|Parlaklık|Kecerahan|Độ sáng|ความสว่าง|Liwanag
+Abrir|Open|Abrir|Ouvrir|Öffnen|Открыть|Aç|Buka|Mở|เปิด|Buksan
+Confirmar ✓|Confirm ✓|Confirmar ✓|Valider ✓|Bestätigen ✓|ОК ✓|Onayla ✓|Konfirmasi ✓|Xác nhận ✓|ยืนยัน ✓|Kumpirma ✓
+Abrir/confirmar|Open/confirm|Abrir/confirmar|Ouvrir/valider|Öffnen/OK|Открыть/ОК|Aç/onayla|Buka/OK|Mở/xác nhận|เปิด/ยืนยัน|Buksan/OK
+LIGADO|ON|SÍ|OUI|AN|ВКЛ|AÇIK|NYALA|BẬT|เปิด|ON
+desligado|OFF|NO|NON|AUS|ВЫКЛ|KAPALI|MATI|TẮT|ปิด|OFF
+Testar R·G·B|Test R·G·B|Probar R·G·B|Tester R·V·B|Testen R·G·B|Тест R·G·B|Test R·G·B|Tes R·G·B|Thử R·G·B|ทดสอบ R·G·B|Subukan R·G·B
+Salvar e usar|Save and use|Guardar y usar|Enregistrer|Speichern|Сохранить|Kaydet ve kullan|Simpan & pakai|Lưu và dùng|บันทึกและใช้|I-save at gamitin
+Música e vídeo|Music & video|Música y video|Musique et vidéo|Musik & Video|Музыка и видео|Müzik ve video|Musik & video|Nhạc & video|เพลงและวิดีโอ|Musika at video
+Toca enquanto desenha|Plays while drawing|Suena mientras dibujas|Joue pendant le dessin|Spielt beim Zeichnen|Играет во время рисования|Çizerken çalar|Main saat menggambar|Phát khi đang vẽ|เล่นขณะวาด|Tumutugtog habang gumuguhit
+Procurar música ou artista|Search song or artist|Buscar canción o artista|Chercher titre ou artiste|Song oder Künstler|Песня или артист|Şarkı veya sanatçı|Cari lagu/artis|Tìm bài hát, ca sĩ|ค้นหาเพลง/ศิลปิน|Kanta o artist
+Vídeos|Videos|Videos|Vidéos|Videos|Видео|Videolar|Video|Video|วิดีโอ|Mga video
+Cole um link e toque em Carregar.|Paste a link and tap Load.|Pega un enlace y toca Cargar.|Collez un lien puis Charger.|Link einfügen und Laden.|Вставьте ссылку и Загрузить.|Bağlantı yapıştır, Yükle.|Tempel tautan lalu Muat.|Dán link rồi bấm Tải.|วางลิงก์แล้วกดโหลด|I-paste ang link, I-load.
+Link do Pinterest, Google ou imagem|Pinterest, Google or image link|Enlace de Pinterest, Google o imagen|Lien Pinterest, Google ou image|Pinterest-, Google- oder Bildlink|Ссылка Pinterest, Google|Pinterest, Google veya görsel linki|Link Pinterest, Google, gambar|Link Pinterest, Google, ảnh|ลิงก์ Pinterest, Google, รูป|Link ng Pinterest o larawan
+Baixando e processando...|Downloading...|Descargando...|Téléchargement...|Lädt...|Загрузка...|İndiriliyor...|Mengunduh...|Đang tải...|กำลังโหลด...|Dina-download...
+Desenhando as linhas na memória...|Preparing strokes...|Preparando trazos...|Préparation des traits...|Striche vorbereiten...|Готовлю штрихи...|Çizgiler hazırlanıyor...|Menyiapkan garis...|Đang chuẩn bị nét...|กำลังเตรียมเส้น...|Inihahanda...
+Desenho concluído.|Drawing finished.|Dibujo terminado.|Dessin terminé.|Zeichnung fertig.|Рисунок готов.|Çizim bitti.|Gambar selesai.|Vẽ xong.|วาดเสร็จแล้ว|Tapos na.
+Falhou: |Failed: |Falló: |Échec : |Fehler: |Ошибка: |Hata: |Gagal: |Lỗi: |ล้มเหลว: |Nabigo: 
+traços|strokes|trazos|traits|Striche|штрихов|çizgi|garis|nét|เส้น|linya
+Testando o arrasto, não encoste na tela|Testing touch, don’t touch the screen|Probando el toque, no toques|Test du toucher, ne touchez pas|Berührungstest, nicht antippen|Проверка касания, не трогайте|Dokunma testi, ekrana dokunma|Menguji sentuhan, jangan sentuh|Đang thử chạm, đừng chạm|กำลังทดสอบ อย่าแตะจอ|Sinusubok, huwag hawakan
+Arrasto calibrado (método: |Touch calibrated (method: |Toque calibrado (método: |Toucher calibré (méthode : |Kalibriert (Methode: |Касание настроено (метод: |Kalibre edildi (yöntem: |Terkalibrasi (metode: |Đã hiệu chỉnh (cách: |ปรับเทียบแล้ว (วิธี: |Na-calibrate (paraan: 
+Sem cores calibradas: usando sombra em preto e branco.|No colors set: using black and white.|Sin colores: usando blanco y negro.|Pas de couleurs : noir et blanc.|Keine Farben: Schwarz-Weiß.|Цвета не заданы: чёрно-белое.|Renk yok: siyah beyaz.|Warna belum diatur: hitam putih.|Chưa có màu: dùng đen trắng.|ยังไม่ตั้งสี ใช้ขาวดำ|Walang kulay: itim at puti.
+Não separei o personagem do fundo; vou pintar tudo.|Couldn’t separate the character; painting all.|No separé el personaje; pinto todo.|Personnage non isolé : je peins tout.|Figur nicht trennbar; male alles.|Не удалось отделить героя.|Karakter ayrılamadı; hepsi boyanacak.|Karakter tak terpisah; warnai semua.|Không tách được nhân vật; tô hết.|แยกตัวละครไม่ได้ จะระบายทั้งหมด|Di maihiwalay; kukulayan lahat.
+Músicas completas de artistas independentes.|Full songs by independent artists.|Canciones completas de artistas independientes.|Titres complets d’artistes indépendants.|Ganze Songs unabhängiger Künstler.|Полные треки независимых артистов.|Bağımsız sanatçılardan tam şarkılar.|Lagu penuh artis independen.|Bài đầy đủ của nghệ sĩ độc lập.|เพลงเต็มจากศิลปินอิสระ|Buong kanta ng indie artists.
+Prévias de 30 s de músicas famosas.|30 s previews of popular songs.|Muestras de 30 s de éxitos.|Extraits de 30 s de tubes.|30-s-Vorschauen bekannter Hits.|30-секундные отрывки хитов.|Popüler şarkılardan 30 sn.|Cuplikan 30 dtk lagu populer.|Đoạn 30 giây bài nổi tiếng.|ตัวอย่างเพลงดัง 30 วินาที|30 s ng sikat na kanta.
+Toque numa música.|Tap a song.|Toca una canción.|Touchez un titre.|Song antippen.|Выберите песню.|Bir şarkıya dokun.|Ketuk lagu.|Chạm vào bài hát.|แตะเพลง|Pumili ng kanta.
+Baixando...|Downloading...|Descargando...|Téléchargement...|Lädt...|Загрузка...|İndiriliyor...|Mengunduh...|Đang tải...|กำลังโหลด...|Dina-download...
+Procurando...|Searching...|Buscando...|Recherche...|Suche...|Поиск...|Aranıyor...|Mencari...|Đang tìm...|กำลังค้นหา...|Naghahanap...
+Nada encontrado ou a busca falhou.|Nothing found or search failed.|Nada o la búsqueda falló.|Rien trouvé ou échec.|Nichts gefunden.|Ничего не найдено.|Sonuç yok veya hata.|Tidak ditemukan.|Không tìm thấy.|ไม่พบผลลัพธ์|Walang nahanap.
+Nada encontrado ou a busca falhou. Tente outras palavras.|Nothing found. Try other words.|Nada. Prueba otras palabras.|Rien. Essayez d’autres mots.|Nichts. Andere Wörter versuchen.|Ничего. Попробуйте другие слова.|Sonuç yok. Başka kelime dene.|Tidak ada. Coba kata lain.|Không thấy. Thử từ khác.|ไม่พบ ลองคำอื่น|Wala. Ibang salita.
+Toque para usar. ≈ procura parecidas.|Tap to use. ≈ finds similar.|Toca para usar. ≈ similares.|Touchez. ≈ similaires.|Antippen. ≈ ähnliche.|Нажмите. ≈ похожие.|Dokun. ≈ benzerleri.|Ketuk. ≈ yang mirip.|Chạm để dùng. ≈ tương tự.|แตะเพื่อใช้ ≈ คล้ายกัน|Pindutin. ≈ katulad.
+⚡ Turbo ligado. Use Calibrar toque para conferir o pincel.|⚡ Turbo on. Use Calibrate touch to check the brush.|⚡ Turbo activado. Usa Calibrar toque.|⚡ Turbo activé. Utilisez Calibrer.|⚡ Turbo an. Mit Kalibrieren prüfen.|⚡ Турбо включён. Проверьте калибровкой.|⚡ Turbo açık. Kalibre ile kontrol et.|⚡ Turbo aktif. Cek dengan Kalibrasi.|⚡ Đã bật Turbo. Bấm Hiệu chỉnh để kiểm tra.|⚡ เปิดเทอร์โบ กดปรับเทียบเพื่อเช็ก|⚡ Turbo on. I-calibrate para suriin.
+Turbo desligado.|Turbo off.|Turbo desactivado.|Turbo désactivé.|Turbo aus.|Турбо выключен.|Turbo kapalı.|Turbo mati.|Đã tắt Turbo.|ปิดเทอร์โบ|Turbo off.
+Toque no VERMELHO puro do seletor|Tap pure RED on the picker|Toca el ROJO puro|Touchez le ROUGE pur|Reines ROT antippen|Нажмите чистый КРАСНЫЙ|Saf KIRMIZIya dokun|Ketuk MERAH murni|Chạm màu ĐỎ thuần|แตะสีแดงล้วน|Pindutin ang PULA
+Agora toque no VERDE puro|Now tap pure GREEN|Ahora toca el VERDE puro|Touchez le VERT pur|Jetzt reines GRÜN|Теперь чистый ЗЕЛЁНЫЙ|Şimdi saf YEŞİL|Sekarang HIJAU murni|Giờ chạm XANH LÁ|แตะสีเขียวล้วน|Ngayon ang BERDE
+Toque num botão de cor do jogo|Tap a color button in the game|Toca un botón de color|Touchez un bouton de couleur|Farbknopf im Spiel antippen|Нажмите кнопку цвета|Oyunda bir renk düğmesine dokun|Ketuk tombol warna|Chạm một nút màu|แตะปุ่มสีในเกม|Pindutin ang color button
+Toque no botão DESFAZER do jogo|Tap the game’s UNDO button|Toca el botón DESHACER|Touchez le bouton ANNULER|RÜCKGÄNGIG antippen|Нажмите кнопку ОТМЕНА|GERİ AL düğmesine dokun|Ketuk tombol UNDO|Chạm nút HOÀN TÁC|แตะปุ่ม UNDO|Pindutin ang UNDO
+SATURAÇÃO|SATURATION|SATURACIÓN|SATURATION|SÄTTIGUNG|НАСЫЩЕННОСТЬ|DOYGUNLUK|SATURASI|BÃO HÒA|ความอิ่มสี|SATURATION
+]==]):gmatch("[^\n]+") do
+		local parts = {}
+		for piece in (line .. "|"):gmatch("([^|]*)|") do parts[#parts + 1] = piece end
+		DICT[parts[1]] = parts
+	end
+	local column = {}
+	for i, code in ipairs(order_) do column[code] = i + 1 end
+	local function T(text)
+		local i = column[S.lang]
+		if not i or type(text) ~= "string" or text == "" then return text end
+		local hit = DICT[text]
+		if hit and hit[i] then return hit[i] end
+		local head_, rest = text:match("^(.-: )(.*)$")
+		if head_ then
+			local key = head_:sub(1, -3)
+			if DICT[key] then return DICT[key][i] .. ": " .. T(rest) end
+			if DICT[head_] then return DICT[head_][i] .. T(rest) end
+		end
+		if DICT["traços"] and text:find(" traços", 1, true) then return (text:gsub(" traços", " " .. DICT["traços"][i])) end
+		return text
+	end
+	local original, written = setmetatable({}, { __mode = "k" }), setmetatable({}, { __mode = "k" })
+	local function apply(o, key)
+		local new = T(original[o])
+		written[o] = new
+		if o[key] ~= new then o[key] = new end
+	end
+	local function watch(o)
+		local key = (o:IsA("TextLabel") or o:IsA("TextButton")) and "Text" or (o:IsA("TextBox") and "PlaceholderText")
+		if not key or original[o] then return end
+		original[o] = o[key]; apply(o, key)
+		on(o:GetPropertyChangedSignal(key), function()
+			if o[key] ~= written[o] then original[o] = o[key]; apply(o, key) end
+		end)
+	end
+	for _, o in ipairs(gui:GetDescendants()) do watch(o) end
+	on(gui.DescendantAdded, watch)
+	function translateAll()
+		for o in pairs(original) do apply(o, o:IsA("TextBox") and "PlaceholderText" or "Text") end
+	end
+end
+
+---------------------------------------------------------------- ajuda animada
+do
+	-- por idioma: 8 pares "título|explicação" + botões Tentar|Voltar|Próximo
+	local HELP = {
+		pt = [==[Começar|Cole o link de uma imagem (Pinterest, Google ou direto) e toque em Carregar. A prévia aparece na moldura; o 👁 mostra o original.|Moldura|Arraste a moldura para cima da área de desenho. A bolinha amarela muda o tamanho. Em Tela, ajuste a espessura igual ao pincel do jogo.|Desenhar|Escolha Contorno, Arte, Sólido ou Colorido e toque em Desenhar. Na primeira vez o script testa o toque sozinho: não encoste na tela.|Cores|Em Cores, marque a roda do jogo, escolha o formato e encaixe os marcadores. Use vermelho e verde para alinhar. Botões abrir/confirmar nunca em cima da roda.|Turbo|⚡ pinta na grade do pincel, muito mais rápido. Sobraram falhas? Aumente a sobreposição ou ligue Turbo sem falhas em Ajustes.|Buscar|Procure sem sair do jogo. Os filtros (Fofo, Line art, Anime...) entram em toda busca. ≈ traz imagens parecidas.|Música|♪ abre o player. Audius toca músicas completas de artistas independentes; Deezer toca 30 s das famosas. Vídeos: arquivos .webm na pasta.|Progresso|Na barra do desenho, volte ou avance 1 s e 5 s, ou arraste. Voltar redesenha; com o Desfazer marcado, apaga antes.|Tentar agora|Voltar|Próximo]==],
+		en = [==[Start|Paste an image link (Pinterest, Google or direct) and tap Load. The preview shows in the frame; 👁 shows the original.|Frame|Drag the frame over the drawing area. The yellow dot resizes it. In Canvas, set the brush size to match the game brush.|Draw|Pick Outline, Art, Solid or Color, then tap Draw. The first time the script tests touch by itself: don't touch the screen.|Colors|In Colors, mark the game wheel, pick its shape and fit the markers. Use red and green to align. Never put open/confirm buttons over the wheel.|Turbo|⚡ paints on the brush grid, much faster. Gaps left? Raise the overlap or turn on Gap-free turbo in Settings.|Search|Search without leaving the game. Style filters (Cute, Line art, Anime...) apply to every search. ≈ finds similar images.|Music|♪ opens the player. Audius plays full songs by indie artists; Deezer plays 30 s of hits. Videos: .webm files in the folder.|Progress|On the drawing bar, jump 1 s or 5 s back or forward, or drag. Going back redraws; with Undo marked it erases first.|Try it|Back|Next]==],
+		es = [==[Empezar|Pega el enlace de una imagen (Pinterest, Google o directo) y toca Cargar. La vista previa sale en el marco; 👁 muestra el original.|Marco|Arrastra el marco sobre el área de dibujo. El punto amarillo cambia el tamaño. En Lienzo, iguala el grosor al pincel del juego.|Dibujar|Elige Contorno, Arte, Sólido o A color y toca Dibujar. La primera vez prueba el toque solo: no toques la pantalla.|Colores|En Colores, marca la rueda del juego, elige la forma y ajusta los marcadores. Alinea con rojo y verde. Los botones abrir/confirmar nunca sobre la rueda.|Turbo|⚡ pinta en la cuadrícula del pincel, mucho más rápido. ¿Huecos? Sube la superposición o activa Turbo sin huecos.|Buscar|Busca sin salir del juego. Los filtros (Tierno, Line art, Anime...) se aplican a todo. ≈ trae similares.|Música|♪ abre el reproductor. Audius toca canciones completas de artistas independientes; Deezer 30 s de éxitos. Videos: archivos .webm en la carpeta.|Progreso|En la barra, retrocede o avanza 1 s o 5 s, o arrastra. Retroceder redibuja; con Deshacer marcado, borra antes.|Probar|Atrás|Siguiente]==],
+		fr = [==[Démarrer|Collez le lien d’une image (Pinterest, Google ou direct) puis Charger. L’aperçu s’affiche dans le cadre ; 👁 montre l’original.|Cadre|Glissez le cadre sur la zone de dessin. Le point jaune change la taille. Dans Toile, réglez la taille comme le pinceau du jeu.|Dessiner|Choisissez Contour, Art, Plein ou Couleur puis Dessiner. La première fois, le toucher est testé seul : ne touchez pas l’écran.|Couleurs|Dans Couleurs, marquez la roue du jeu, choisissez sa forme et placez les repères. Alignez avec rouge et vert. Jamais de bouton sur la roue.|Turbo|⚡ peint sur la grille du pinceau, bien plus vite. Des trous ? Augmentez le chevauchement ou activez Turbo sans trous.|Chercher|Cherchez sans quitter le jeu. Les filtres (Mignon, Line art, Anime...) s’appliquent à tout. ≈ trouve des images similaires.|Musique|♪ ouvre le lecteur. Audius joue des titres complets d’artistes indépendants ; Deezer 30 s de tubes. Vidéos : fichiers .webm.|Progression|Sur la barre, reculez ou avancez de 1 s ou 5 s, ou glissez. Reculer redessine ; avec Annuler marqué, efface d’abord.|Essayer|Retour|Suivant]==],
+		de = [==[Start|Bildlink einfügen (Pinterest, Google oder direkt) und Laden. Die Vorschau erscheint im Rahmen; 👁 zeigt das Original.|Rahmen|Ziehe den Rahmen auf die Zeichenfläche. Der gelbe Punkt ändert die Größe. Unter Leinwand die Pinselgröße wie im Spiel einstellen.|Zeichnen|Umriss, Kunst, Fläche oder Farbig wählen, dann Zeichnen. Beim ersten Mal wird die Berührung getestet: nicht antippen.|Farben|Unter Farben das Farbrad markieren, Form wählen, Marker anpassen. Mit Rot und Grün ausrichten. Öffnen/OK nie auf dem Rad.|Turbo|⚡ malt im Pinselraster, viel schneller. Lücken? Überlappung erhöhen oder Lückenlos einschalten.|Suche|Suche ohne das Spiel zu verlassen. Stilfilter (Süß, Line art, Anime...) gelten immer. ≈ findet ähnliche Bilder.|Musik|♪ öffnet den Player. Audius spielt ganze Songs unabhängiger Künstler; Deezer 30 s bekannter Hits. Videos: .webm-Dateien.|Fortschritt|Auf der Leiste 1 s oder 5 s zurück oder vor, oder ziehen. Zurück zeichnet neu; mit Rückgängig wird erst gelöscht.|Ausprobieren|Zurück|Weiter]==],
+		ru = [==[Начало|Вставьте ссылку на картинку (Pinterest, Google или прямую) и нажмите Загрузить. Превью появится в рамке; 👁 покажет оригинал.|Рамка|Перетащите рамку на область рисования. Жёлтая точка меняет размер. В разделе Холст выставьте толщину как у кисти игры.|Рисование|Выберите Контур, Арт, Заливку или Цветной и нажмите Рисовать. В первый раз проверяется касание: не трогайте экран.|Цвета|В Цветах отметьте палитру игры, выберите форму и совместите маркеры. Выровняйте по красному и зелёному. Кнопки не должны быть на круге.|Турбо|⚡ красит по сетке кисти, намного быстрее. Пропуски? Увеличьте перекрытие или включите режим без пропусков.|Поиск|Ищите, не выходя из игры. Фильтры стиля (Милое, Line art, Anime...) действуют всегда. ≈ ищет похожие.|Музыка|♪ открывает плеер. Audius играет полные треки независимых артистов; Deezer — 30 с хитов. Видео: файлы .webm.|Прогресс|На полосе перематывайте на 1 или 5 с назад и вперёд или тяните. Назад перерисовывает; с кнопкой отмены сначала стирает.|Попробовать|Назад|Дальше]==],
+		tr = [==[Başlangıç|Bir görsel linki yapıştır (Pinterest, Google veya direkt) ve Yükle’ye dokun. Önizleme çerçevede; 👁 orijinali gösterir.|Çerçeve|Çerçeveyi çizim alanına sürükle. Sarı nokta boyutu değiştirir. Tuval’de fırça boyutunu oyundakiyle eşitle.|Çizim|Kontur, Sanat, Dolu veya Renkli seç, Çiz’e dokun. İlk seferde dokunma testi yapılır: ekrana dokunma.|Renkler|Renkler’de oyun çarkını işaretle, şeklini seç, işaretleri yerleştir. Kırmızı ve yeşille hizala. Düğmeler çarkın üstünde olmasın.|Turbo|⚡ fırça ızgarasında boyar, çok daha hızlı. Boşluk mu kaldı? Bindirmeyi artır veya Boşluksuz’u aç.|Arama|Oyundan çıkmadan ara. Stil filtreleri (Sevimli, Line art, Anime...) her aramaya eklenir. ≈ benzerlerini bulur.|Müzik|♪ oynatıcıyı açar. Audius bağımsız sanatçıların tam şarkılarını, Deezer popüler şarkıların 30 sn’sini çalar. Video: .webm.|İlerleme|Çubukta 1 veya 5 sn geri-ileri git ya da sürükle. Geri gitmek yeniden çizer; Geri Al işaretliyse önce siler.|Dene|Geri|İleri]==],
+		id = [==[Mulai|Tempel tautan gambar (Pinterest, Google, atau langsung) lalu Muat. Pratinjau muncul di bingkai; 👁 menampilkan aslinya.|Bingkai|Seret bingkai ke area gambar. Titik kuning mengubah ukuran. Di Kanvas, samakan ukuran dengan kuas game.|Menggambar|Pilih Garis, Seni, Padat, atau Berwarna lalu Gambar. Pertama kali sentuhan diuji otomatis: jangan sentuh layar.|Warna|Di Warna, tandai roda warna game, pilih bentuk, pasang penanda. Sejajarkan dengan merah dan hijau. Tombol jangan di atas roda.|Turbo|⚡ mewarnai pada kisi kuas, jauh lebih cepat. Ada celah? Naikkan tumpang garis atau aktifkan Tanpa celah.|Cari|Cari tanpa keluar game. Filter gaya (Imut, Line art, Anime...) dipakai di tiap pencarian. ≈ mencari yang mirip.|Musik|♪ membuka pemutar. Audius memutar lagu penuh artis indie; Deezer 30 dtk lagu populer. Video: file .webm.|Progres|Di bar gambar, mundur/maju 1 atau 5 dtk, atau seret. Mundur menggambar ulang; bila Undo ditandai, dihapus dulu.|Coba|Kembali|Lanjut]==],
+		vi = [==[Bắt đầu|Dán link ảnh (Pinterest, Google hoặc trực tiếp) rồi bấm Tải. Bản xem trước hiện trong khung; 👁 xem ảnh gốc.|Khung|Kéo khung vào vùng vẽ. Chấm vàng đổi kích thước. Ở Khung vẽ, chỉnh cỡ cọ giống cọ trong game.|Vẽ|Chọn Viền, Nghệ thuật, Đặc hoặc Có màu rồi bấm Vẽ. Lần đầu script tự thử chạm: đừng chạm màn hình.|Màu|Ở mục Màu, đánh dấu vòng màu, chọn kiểu, đặt các mốc. Căn bằng đỏ và xanh lá. Đừng đặt nút lên vòng màu.|Turbo|⚡ tô theo lưới cọ, nhanh hơn nhiều. Còn hở? Tăng chồng nét hoặc bật chế độ Không hở.|Tìm ảnh|Tìm ảnh ngay trong game. Bộ lọc kiểu (Dễ thương, Line art, Anime...) áp dụng cho mọi lần tìm. ≈ tìm ảnh tương tự.|Nhạc|♪ mở trình phát. Audius phát cả bài của nghệ sĩ độc lập; Deezer phát 30 giây bài nổi tiếng. Video: tệp .webm.|Tiến trình|Trên thanh vẽ, lùi hoặc tới 1 giây, 5 giây, hoặc kéo. Lùi sẽ vẽ lại; nếu đã chọn Hoàn tác thì xóa trước.|Thử ngay|Lùi|Tiếp]==],
+		th = [==[เริ่มต้น|วางลิงก์รูป (Pinterest, Google หรือลิงก์ตรง) แล้วกดโหลด ตัวอย่างจะอยู่ในกรอบ ปุ่ม 👁 ดูรูปต้นฉบับ|กรอบ|ลากกรอบไปบนพื้นที่วาด จุดสีเหลืองปรับขนาด ในหน้าผืนผ้าใบ ตั้งขนาดแปรงให้ตรงกับเกม|การวาด|เลือกเส้นขอบ อาร์ต ทึบ หรือสีเต็ม แล้วกดวาด ครั้งแรกสคริปต์จะทดสอบการแตะเอง อย่าแตะจอ|สี|ในหน้าสี เลือกวงล้อสีของเกม เลือกรูปแบบ วางตัวชี้ ปรับด้วยสีแดงและเขียว อย่าให้ปุ่มทับวงล้อ|เทอร์โบ|⚡ ระบายตามตารางแปรง เร็วกว่ามาก ถ้ามีช่องว่างให้เพิ่มการซ้อนเส้นหรือเปิดโหมดไม่มีช่องว่าง|ค้นหา|ค้นหารูปได้ในเกม ตัวกรองสไตล์ (น่ารัก Line art Anime...) ใช้กับทุกการค้นหา ≈ หารูปคล้ายกัน|เพลง|♪ เปิดเครื่องเล่น Audius เล่นเพลงเต็มของศิลปินอิสระ Deezer เล่นเพลงดัง 30 วินาที วิดีโอใช้ไฟล์ .webm|ความคืบหน้า|บนแถบวาด ย้อนหรือข้าม 1 หรือ 5 วินาที หรือลาก การย้อนจะวาดซ้ำ ถ้าเลือกปุ่ม Undo จะลบก่อน|ลองเลย|กลับ|ถัดไป]==],
+		fil = [==[Simula|I-paste ang link ng larawan (Pinterest, Google o direkta) at I-load. Nasa frame ang preview; 👁 ang orihinal.|Frame|I-drag ang frame sa lugar ng pagguhit. Ang dilaw na tuldok ang nagre-resize. Sa Canvas, itugma ang laki sa brush ng laro.|Pagguhit|Pumili ng Balangkas, Sining, Solido o May kulay, saka Iguhit. Sa unang beses, sinusubukan ang touch: huwag galawin ang screen.|Kulay|Sa Kulay, markahan ang color wheel, piliin ang hugis at ilagay ang mga marker. Itama gamit ang pula at berde. Huwag ilagay ang button sa wheel.|Turbo|⚡ nagkukulay sa grid ng brush, mas mabilis. May puwang? Taasan ang patong o buksan ang Walang puwang.|Maghanap|Maghanap nang hindi umaalis sa laro. Ang mga filter (Cute, Line art, Anime...) ay sama sa bawat hanap. ≈ para sa katulad.|Musika|♪ ang player. Audius: buong kanta ng indie artists; Deezer: 30 s ng sikat. Video: .webm na file.|Progreso|Sa bar, umatras o sumulong ng 1 s o 5 s, o i-drag. Ang pag-atras ay muling gumuguhit; kung may Undo, binubura muna.|Subukan|Balik|Susunod]==],
+	}
+	local ICONS = { "🔗", "🖼", "✏", "🎨", "⚡", "🔎", "♪", "⏩" }
+	local win, open, hide
+	win, open, hide = window("Como usar tudo", "?  ·  🌐", 430, 330, UDim2.fromScale(0.5, 0.5), function() hide(); panel.Visible = true; canvas.Visible = true end)
+	local page, run, tabs_, langs = 1, 0, {}, {}
+	local langRow = make("ScrollingFrame", { Position = UDim2.fromOffset(12, 52), Size = UDim2.fromOffset(406, 28), BackgroundTransparency = 1, BorderSizePixel = 0,
+		ScrollBarThickness = 0, CanvasSize = UDim2.fromOffset(#LANGS * 80, 0), ScrollingDirection = Enum.ScrollingDirection.X }, win)
+	local stage = make("Frame", { Position = UDim2.fromOffset(12, 122), Size = UDim2.fromOffset(406, 88), BackgroundColor3 = C.card, BorderSizePixel = 0, ClipsDescendants = true }, win)
+	round(stage, 12)
+	local heading = label(win, "", UDim2.fromOffset(16, 214), UDim2.fromOffset(398, 20), C.yellow, 15)
+	heading.Font = Enum.Font.FredokaOne
+	local body = label(win, "", UDim2.fromOffset(16, 236), UDim2.fromOffset(398, 52), C.text, 11)
+	body.TextYAlignment = Enum.TextYAlignment.Top
+	local function block_(x, y, w, h, color, r)
+		local f = make("Frame", { Position = UDim2.fromOffset(x, y), Size = UDim2.fromOffset(w, h), BackgroundColor3 = color, BorderSizePixel = 0 }, stage)
+		round(f, r or 4)
+		return f
+	end
+	local function loop(mine, fn) -- repete a animação enquanto a página estiver aberta
+		task.spawn(function()
+			while mine == run and win.Visible do fn(); task.wait(1.6) end
+		end)
+	end
+	local DEMOS = {
+		function(m) -- link sendo colado
+			local field = block_(40, 30, 326, 28, C.bg, 14)
+			local text = block_(14, 11, 0, 6, C.cyan, 3); text.Parent = field
+			loop(m, function() text.Size = UDim2.fromOffset(0, 6); tween(text, 1.1, { Size = UDim2.fromOffset(290, 6) }, Enum.EasingStyle.Sine) end)
+		end,
+		function(m) -- moldura redimensionando
+			local f = block_(150, 14, 60, 40, C.paper)
+			local h = block_(204, 48, 14, 14, C.yellow, 7)
+			loop(m, function()
+				tween(f, 0.7, { Size = UDim2.fromOffset(120, 62) }); tween(h, 0.7, { Position = UDim2.fromOffset(264, 70) })
+				task.delay(0.8, function() tween(f, 0.6, { Size = UDim2.fromOffset(60, 40) }); tween(h, 0.6, { Position = UDim2.fromOffset(204, 48) }) end)
+			end)
+		end,
+		function(m) -- lápis riscando
+			local dots = {}
+			for k = 1, 30 do dots[k] = block_(50 + k * 10, 44 + math.sin(k / 3) * 22, 7, 7, C.text, 4) end
+			loop(m, function()
+				for k = 1, 30 do dots[k].BackgroundTransparency = 1 end
+				for k = 1, 30 do if m ~= run then return end; tween(dots[k], 0.15, { BackgroundTransparency = 0 }); task.wait(0.025) end
+			end)
+		end,
+		function(m) -- marcador indo até as cores
+			local colors = { C.pink, C.yellow, C.cyan, Color3.fromRGB(90, 220, 110) }
+			for k, c in ipairs(colors) do block_(70 + (k - 1) * 70, 24, 40, 40, c, 20) end
+			local ring = block_(66, 20, 48, 48, C.text, 24); ring.BackgroundTransparency = 0.6
+			local k = 0
+			loop(m, function() k = k % 4 + 1; tween(ring, 0.5, { Position = UDim2.fromOffset(66 + (k - 1) * 70, 20) }, Enum.EasingStyle.Back) end)
+		end,
+		function(m) -- zigue-zague turbo
+			local lines = {}
+			for k = 1, 6 do lines[k] = block_(70, 6 + k * 11, 0, 9, C.cyan, 4) end
+			loop(m, function()
+				for k = 1, 6 do lines[k].Size = UDim2.fromOffset(0, 9) end
+				for k = 1, 6 do if m ~= run then return end; tween(lines[k], 0.16, { Size = UDim2.fromOffset(266, 9) }, Enum.EasingStyle.Linear); task.wait(0.11) end
+			end)
+		end,
+		function(m) -- miniaturas aparecendo
+			local tiles = {}
+			for k = 1, 6 do tiles[k] = block_(20 + (k - 1) * 63, 18, 52, 52, ({ C.pink, C.yellow, C.cyan })[k % 3 + 1], 8) end
+			loop(m, function()
+				for k = 1, 6 do tiles[k].Size = UDim2.fromOffset(0, 0) end
+				for k = 1, 6 do if m ~= run then return end; tween(tiles[k], 0.3, { Size = UDim2.fromOffset(52, 52) }, Enum.EasingStyle.Back); task.wait(0.08) end
+			end)
+		end,
+		function(m) -- equalizador
+			local bars = {}
+			for k = 1, 18 do bars[k] = block_(40 + k * 18, 60, 10, 10, C.pink, 3) end
+			task.spawn(function()
+				while m == run and win.Visible do
+					for k = 1, 18 do local h = math.random(8, 64); tween(bars[k], 0.22, { Size = UDim2.fromOffset(10, h), Position = UDim2.fromOffset(40 + k * 18, 76 - h) }) end
+					task.wait(0.24)
+				end
+			end)
+		end,
+		function(m) -- barra indo e voltando
+			block_(30, 40, 346, 8, C.bg)
+			local f = block_(30, 40, 0, 8, C.cyan)
+			loop(m, function()
+				tween(f, 0.8, { Size = UDim2.fromOffset(280, 8) })
+				task.delay(0.9, function() tween(f, 0.4, { Size = UDim2.fromOffset(140, 8) }, Enum.EasingStyle.Back) end)
+			end)
+		end,
+	}
+	local try, prev, nxt
+	local function show(n)
+		page = (n - 1) % 8 + 1
+		run = run + 1
+		for _, c in ipairs(stage:GetChildren()) do if c:IsA("Frame") then c:Destroy() end end
+		local parts = {}
+		for piece in (HELP[S.lang] or HELP.en):gmatch("[^|]+") do parts[#parts + 1] = piece end
+		heading.Text, body.Text = ICONS[page] .. "  " .. parts[page * 2 - 1], parts[page * 2]
+		try.Text, prev.Text, nxt.Text = parts[17], "◀ " .. parts[18], parts[19] .. " ▶"
+		for i, b in ipairs(tabs_) do tween(b, 0.2, { BackgroundColor3 = i == page and C.pink or C.card }) end
+		heading.TextTransparency, body.TextTransparency = 1, 1
+		tween(heading, 0.3, { TextTransparency = 0 }); tween(body, 0.45, { TextTransparency = 0 })
+		DEMOS[page](run)
+	end
+	for i = 1, 8 do
+		tabs_[i] = button(win, ICONS[i], UDim2.fromOffset(12 + (i - 1) * 51, 86), UDim2.fromOffset(47, 30), C.card, function() show(i) end)
+		tabs_[i].TextSize = 15
+	end
+	for i, l in ipairs(LANGS) do
+		langs[l[1]] = button(langRow, l[2], UDim2.fromOffset((i - 1) * 80, 1), UDim2.fromOffset(76, 26), S.lang == l[1] and C.pink or C.card, function()
+			S.lang = l[1]; save(); translateAll()
+			for code, b in pairs(langs) do tween(b, 0.2, { BackgroundColor3 = code == S.lang and C.pink or C.card }) end
+			show(page)
+		end)
+	end
+	local stageTap = make("TextButton", { Text = "", BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1), ZIndex = 5 }, stage)
+	stageTap.Name = "repetir"
+	on(stageTap.Activated, function() show(page) end)
+	prev = button(win, "", UDim2.fromOffset(12, 292), UDim2.fromOffset(110, 28), C.card, function() show(page - 1) end)
+	try = button(win, "", UDim2.fromOffset(130, 292), UDim2.fromOffset(170, 28), C.yellow, function()
+		hide(); panel.Visible = true; canvas.Visible = true
+		if page == 6 then F.gallery() elseif page == 7 then S.media()
+		elseif page == 4 then showTab(3) elseif page == 5 then showTab(4) elseif page == 2 then showTab(2) else showTab(1) end
+	end)
+	nxt = button(win, "", UDim2.fromOffset(308, 292), UDim2.fromOffset(110, 28), C.cyan, function() show(page + 1) end)
+	function F.help()
+		panel.Visible = false; canvas.Visible = false
+		open(); show(page)
+	end
+end
+button(header, "?", UDim2.new(1, -106, 0, 7), UDim2.fromOffset(28, 26), C.yellow, function() F.help() end)
+button(header, "♪", UDim2.new(1, -140, 0, 7), UDim2.fromOffset(28, 26), C.card, function() S.media() end)
 
 ---------------------------------------------------------------- vida útil
 on(RunService.RenderStepped, function(dt)
