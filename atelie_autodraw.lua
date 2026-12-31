@@ -1932,10 +1932,10 @@ round(eye, 8)
 on(eye.Activated, function() S.showOriginal = not S.showOriginal; task.spawn(renderPreview) end)
 
 ---------------------------------------------------------------- painel
-local panel = make("Frame", { Position = UDim2.fromOffset(12, 8), Size = UDim2.fromOffset(300, 372), BackgroundColor3 = C.bg, BorderSizePixel = 0, Active = true }, gui)
+local panel = make("Frame", { Position = UDim2.fromOffset(12, 8), Size = UDim2.fromOffset(300, 404), BackgroundColor3 = C.bg, BorderSizePixel = 0, Active = true }, gui)
 round(panel, 16); neon(panel)
 local panelScale = make("UIScale", { Scale = 0 }, panel)
-local fitScale = min(1, (view.Y - 70) / 372)
+local fitScale = min(1, (view.Y - 70) / 404)
 local header = make("Frame", { Size = UDim2.new(1, 0, 0, 40), BackgroundTransparency = 1, Active = true }, panel)
 local title = label(header, "Ateliê AutoDraw", UDim2.fromOffset(12, 0), UDim2.new(1, -152, 1, 0), C.text, 15)
 title.Font = Enum.Font.FredokaOne
@@ -2832,7 +2832,7 @@ end
 
 ---------------------------------------------------------------- colar idêntico: escreve a foto direto no quadro
 do
-	local P = { undo = nil, sender = nil, rec = nil, sink = nil, hooked = false, busy = false }
+	local P = { undo = nil, sender = nil, rec = nil, sink = nil, hooked = false, busy = false, style = "foto" }
 
 	local function fail(msg)
 		status.Text = msg
@@ -2896,6 +2896,125 @@ do
 			if y % 48 == 47 then task.wait() end
 		end
 		return out
+	end
+
+	------------------------------------------------ a cópia do desenho que o jogo guarda na memória
+	-- jogo que "apaga" a colagem ao riscar, ou envia o quadro em branco, redesenha a partir desta cópia
+	function P.copies(cw, ch, snap, skip)
+		local get = getgc or (debug and debug.getgc)
+		if not get then return {} end
+		local upv = (debug and debug.getupvalues) or getupvalues
+		local n = cw * ch
+		local ref = buffer.tostring(snap)
+		local samples, step = {}, math.max(1, math.floor(n / 1500))
+		for i = 0, n - 1, step do samples[#samples + 1] = i end
+		local function close(i, r, g, b)
+			local at = i * 4
+			return math.abs(r - ref:byte(at + 1)) <= 3 and math.abs(g - ref:byte(at + 2)) <= 3 and math.abs(b - ref:byte(at + 3)) <= 3
+		end
+		local found, seen = {}, {}
+		local function checkBuffer(v)
+			local len = buffer.len(v)
+			local bpp = len == n * 4 and 4 or (len == n * 3 and 3) or nil
+			if not bpp then return end
+			local hit = 0
+			for _, i in ipairs(samples) do
+				if close(i, buffer.readu8(v, i * bpp), buffer.readu8(v, i * bpp + 1), buffer.readu8(v, i * bpp + 2)) then hit = hit + 1 end
+			end
+			if hit >= #samples * 0.97 then found[#found + 1] = { kind = "buffer", ref = v, bpp = bpp } end
+		end
+		local function checkTable(t)
+			local len = rawlen(t)
+			if len ~= n and len ~= n * 3 and len ~= n * 4 then return end
+			local first = rawget(t, 1)
+			local hit = 0
+			if len == n and typeof(first) == "Color3" then
+				for _, i in ipairs(samples) do
+					local c = rawget(t, i + 1)
+					if typeof(c) == "Color3" and close(i, c.R * 255, c.G * 255, c.B * 255) then hit = hit + 1 end
+				end
+				if hit >= #samples * 0.97 then found[#found + 1] = { kind = "color3", ref = t } end
+			elseif len ~= n and type(first) == "number" then
+				local bpp = len == n * 4 and 4 or 3
+				for _, scale in ipairs({ 1, 255 }) do
+					hit = 0
+					for _, i in ipairs(samples) do
+						local r, g, b = rawget(t, i * bpp + 1), rawget(t, i * bpp + 2), rawget(t, i * bpp + 3)
+						if type(r) == "number" and type(g) == "number" and type(b) == "number" and close(i, r * scale, g * scale, b * scale) then hit = hit + 1 end
+					end
+					if hit >= #samples * 0.97 then
+						found[#found + 1] = { kind = "numbers", ref = t, bpp = bpp, scale = scale }
+						return
+					end
+				end
+			end
+		end
+		local function visit(v)
+			if seen[v] or skip[v] then return end
+			local t = typeof(v)
+			if t == "buffer" then
+				seen[v] = true
+				checkBuffer(v)
+			elseif t == "table" then
+				seen[v] = true
+				checkTable(v)
+			end
+		end
+		local ok, all = pcall(get, true)
+		if not ok then return {} end
+		local last = os.clock()
+		for _, obj in next, all do
+			local kind = type(obj)
+			if kind == "table" and not skip[obj] then
+				visit(obj)
+				local looked = 0
+				for _, v in next, obj do
+					if typeof(v) == "buffer" then visit(v) end
+					looked = looked + 1
+					if looked > 64 then break end
+				end
+			elseif kind == "function" and upv and not (iscclosure and iscclosure(obj)) then
+				local good, ups = pcall(upv, obj)
+				if good and ups then
+					for _, v in next, ups do visit(v) end
+				end
+			end
+			if os.clock() - last > 0.004 then
+				task.wait()
+				last = os.clock()
+			end
+		end
+		return found
+	end
+
+	-- escreve a foto na cópia do jogo e devolve uma função que desfaz
+	function P.writeCopy(c, pixels, n)
+		if c.kind == "buffer" then
+			local old = buffer.create(buffer.len(c.ref))
+			buffer.copy(old, 0, c.ref)
+			if c.bpp == 4 then
+				buffer.copy(c.ref, 0, pixels)
+			else
+				for i = 0, n - 1 do
+					for k = 0, 2 do buffer.writeu8(c.ref, i * 3 + k, buffer.readu8(pixels, i * 4 + k)) end
+				end
+			end
+			return function() buffer.copy(c.ref, 0, old) end
+		end
+		local old = {}
+		for i = 1, rawlen(c.ref) do old[i] = rawget(c.ref, i) end
+		for i = 0, n - 1 do
+			local r, g, b = buffer.readu8(pixels, i * 4), buffer.readu8(pixels, i * 4 + 1), buffer.readu8(pixels, i * 4 + 2)
+			if c.kind == "color3" then
+				c.ref[i + 1] = Color3.fromRGB(r, g, b)
+			else
+				local at = i * c.bpp
+				c.ref[at + 1], c.ref[at + 2], c.ref[at + 3] = r / c.scale, g / c.scale, b / c.scale
+			end
+		end
+		return function()
+			for i = 1, #old do c.ref[i] = old[i] end
+		end
 	end
 
 	------------------------------------------------ envio do jogo (aprendido enquanto você desenha)
@@ -3064,55 +3183,116 @@ do
 		end)
 	end
 
-	------------------------------------------------ colar e desfazer
+	------------------------------------------------ colar, traços de verdade e desfazer
+	local STYLE_NAMES = { foto = "Foto", contorno = "Contorno", sombra = "Arte", solido = "Sólido", cores = "Colorido" }
+
+	-- imagem a colar: a foto, ou o mesmo desenho que o ateliê faria (contorno, arte, sólido, colorido)
+	function P.picture(url, cw, ch, screenW)
+		if P.style == "foto" then return loadImage(url, math.min(1024, math.max(cw, ch))) end
+		local img = loadImage(url, math.min(S.cfg.res or 480, math.max(cw, ch)))
+		local cell = math.min(cw / img.w, ch / img.h)
+		local bw = math.max(1, math.max(1.5, S.brush * cw / math.max(screenW, 1)) / cell)
+		local palette = {}
+		if P.style == "cores" then palette = kmeans(img, math.max(12, math.min(32, S.hexCount or 16)), task.wait) end
+		status.Text = "Desenhando " .. STYLE_NAMES[P.style] .. " na memória..."
+		local layers = buildLayers(img, P.style, S.sens, palette, bw, task.wait, S.cfg)
+		local size = math.floor(math.max(img.w, img.h) * math.min(cell, 768 / math.max(img.w, img.h)) + 0.5)
+		local px, w, h = rasterize(layers, img.w, img.h, size, bw, { 255, 255, 255 }, task.wait)
+		local out = { w = w, h = h, R = {}, G = {}, B = {} }
+		for i = 1, w * h do
+			out.R[i], out.G[i], out.B[i] = px[i * 3 - 2], px[i * 3 - 1], px[i * 3]
+		end
+		return out
+	end
+
+	-- traços de verdade pelo motor do ateliê: conta em qualquer jogo, porque é o dedo desenhando
+	function P.strokes()
+		if S.drawing or S.busy then return end
+		local url = input.Text:match("^%s*(.-)%s*$")
+		if url == "" then return fail("Cole um link ou escolha uma imagem na busca.") end
+		S.url = url
+		S.style = P.style == "foto" and "cores" or P.style
+		for k, b in pairs(chips) do tween(b, 0.2, { BackgroundColor3 = k == S.style and C.pink or C.card }) end
+		pcall(detect)
+		draw()
+	end
+
 	function P.paste()
-		if P.busy or S.drawing then return end
+		if P.busy or S.drawing or S.busy then return end
 		local url = input.Text:match("^%s*(.-)%s*$")
 		if url == "" then return fail("Cole um link ou escolha uma imagem na busca.") end
 		local cv = P.find()
 		if not cv then
-			pcall(detect)
-			return fail("Este jogo não tem quadro colável. Use Desenhar.")
+			toast("Sem quadro colável neste jogo: desenhando com traços.")
+			task.spawn(P.strokes)
+			return
 		end
 		P.busy = true
 		task.spawn(function()
+			local fallback = false
 			local ok, err = pcall(function()
 				local size = cv.ei.Size
 				local cw, ch = math.floor(size.X), math.floor(size.Y)
-				status.Text = "Carregando a foto em " .. cw .. "x" .. ch .. "..."
-				local img = loadImage(url, math.min(1024, math.max(cw, ch)))
+				status.Text = "Carregando a imagem em " .. cw .. "x" .. ch .. "..."
+				local img = P.picture(url, cw, ch, cv.label.AbsoluteSize.X)
 				local before = cv.ei:ReadPixelsBuffer(Vector2.zero, size)
 				local pixels = P.build(img, cw, ch, before)
+				status.Text = "Procurando a cópia do desenho que o jogo guarda..."
+				local copies = P.copies(cw, ch, before, { [before] = true, [pixels] = true, [P] = true })
+				local undo = {}
+				for _, c in ipairs(copies) do
+					local good, back = pcall(P.writeCopy, c, pixels, cw * ch)
+					if good then undo[#undo + 1] = back end
+				end
 				cv.ei:WritePixelsBuffer(Vector2.zero, size, pixels)
-				P.undo = { ei = cv.ei, size = size, pixels = before }
+				P.undo = { ei = cv.ei, size = size, pixels = before, copies = undo }
 				local sent = P.send(pixels)
 				local mark = make("UIStroke", { Color = C.yellow, Thickness = 4 }, cv.label)
 				task.delay(1.2, function() mark:Destroy() end)
 				task.wait(1.2)
-				local same = buffer.tostring(cv.ei:ReadPixelsBuffer(Vector2.zero, size)) == buffer.tostring(pixels)
-				if not same then
-					fail("O jogo redesenhou por cima: ele guarda a própria cópia. Use Desenhar.")
-				elseif sent then
-					fail("Foto colada e enviada ao jogo.")
+				if sent then
+					fail("Colada e enviada ao jogo.")
+				elseif #undo > 0 then
+					fail("Colada no quadro e na memória do jogo. Faça um ponto num canto e envie. Branco pros outros? Use Traços.")
 				else
-					fail("Colada na SUA tela. Pra outros verem, toque em Envio.")
+					P.revert(true)
+					fallback = true
 				end
 			end)
-			if not ok then fail("Falhou: " .. tostring(err):gsub("^.-:%d+: ", "")) end
 			P.busy = false
+			if not ok then
+				fail("Falhou: " .. tostring(err):gsub("^.-:%d+: ", ""))
+			elseif fallback then
+				toast("O jogo não aceita colagem direta: desenhando com traços.")
+				P.strokes()
+			end
 		end)
 	end
 
-	function P.revert()
+	function P.revert(quiet)
 		local u = P.undo
-		if not u then return toast("Nada pra desfazer") end
-		if pcall(function() u.ei:WritePixelsBuffer(Vector2.zero, u.size, u.pixels) end) then toast("Colagem desfeita") end
+		if not u then
+			if not quiet then toast("Nada pra desfazer") end
+			return
+		end
+		pcall(function() u.ei:WritePixelsBuffer(Vector2.zero, u.size, u.pixels) end)
+		for _, back in ipairs(u.copies or {}) do pcall(back) end
 		P.undo = nil
+		if not quiet then toast("Colagem desfeita") end
 	end
 
-	button(panel, "📋 Colar idêntico", UDim2.fromOffset(12, 332), UDim2.fromOffset(148, 32), C.yellow, function() S.url = input.Text; P.paste() end)
-	button(panel, "📡 Envio", UDim2.fromOffset(164, 332), UDim2.fromOffset(96, 32), C.card, function() P.learn() end)
-	button(panel, "↩", UDim2.fromOffset(264, 332), UDim2.fromOffset(24, 32), C.card, function() P.revert() end)
+	button(panel, "📋 Colar", UDim2.fromOffset(12, 332), UDim2.fromOffset(116, 32), C.yellow, function() P.paste() end)
+	button(panel, "✍️ Traços", UDim2.fromOffset(132, 332), UDim2.fromOffset(76, 32), C.card, function() P.strokes() end)
+	button(panel, "📡", UDim2.fromOffset(212, 332), UDim2.fromOffset(44, 32), C.card, function() P.learn() end)
+	button(panel, "↩", UDim2.fromOffset(260, 332), UDim2.fromOffset(28, 32), C.card, function() P.revert() end)
+	local picks = {}
+	for i, id in ipairs({ "foto", "contorno", "sombra", "solido", "cores" }) do
+		picks[id] = button(panel, STYLE_NAMES[id], UDim2.fromOffset(12 + (i - 1) * 56, 368), UDim2.fromOffset(52, 26), id == "foto" and C.pink or C.card, function()
+			P.style = id
+			for k, b in pairs(picks) do tween(b, 0.2, { BackgroundColor3 = k == id and C.pink or C.card }) end
+		end)
+		picks[id].TextSize = 10
+	end
 end
 
 ---------------------------------------------------------------- galeria: busca imagens sem sair do jogo
