@@ -1932,10 +1932,10 @@ round(eye, 8)
 on(eye.Activated, function() S.showOriginal = not S.showOriginal; task.spawn(renderPreview) end)
 
 ---------------------------------------------------------------- painel
-local panel = make("Frame", { Position = UDim2.fromOffset(12, 8), Size = UDim2.fromOffset(300, 336), BackgroundColor3 = C.bg, BorderSizePixel = 0, Active = true }, gui)
+local panel = make("Frame", { Position = UDim2.fromOffset(12, 8), Size = UDim2.fromOffset(300, 372), BackgroundColor3 = C.bg, BorderSizePixel = 0, Active = true }, gui)
 round(panel, 16); neon(panel)
 local panelScale = make("UIScale", { Scale = 0 }, panel)
-local fitScale = min(1, (view.Y - 70) / 336)
+local fitScale = min(1, (view.Y - 70) / 372)
 local header = make("Frame", { Size = UDim2.new(1, 0, 0, 40), BackgroundTransparency = 1, Active = true }, panel)
 local title = label(header, "Ateliê AutoDraw", UDim2.fromOffset(12, 0), UDim2.new(1, -152, 1, 0), C.text, 15)
 title.Font = Enum.Font.FredokaOne
@@ -2828,6 +2828,291 @@ do
 	end)
 	turboButton.TextSize, arte.TextSize = 11, 11
 	paintAll()
+end
+
+---------------------------------------------------------------- colar idêntico: escreve a foto direto no quadro
+do
+	local P = { undo = nil, sender = nil, rec = nil, sink = nil, hooked = false, busy = false }
+
+	local function fail(msg)
+		status.Text = msg
+		toast(msg)
+	end
+
+	-- quadro colável = qualquer imagem editável (EditableImage) visível na tela ou num quadro do mapa
+	function P.editable(o)
+		if not (o:IsA("ImageLabel") or o:IsA("ImageButton")) then return nil end
+		local ok, ei = pcall(function()
+			local c = o.ImageContent
+			if c and c.SourceType == Enum.ContentSourceType.Object then return c.Object end
+		end)
+		if ok and ei and ei:IsA("EditableImage") then return ei end
+		return nil
+	end
+
+	function P.find()
+		local best, bestScore = nil, 0
+		local function scan(root)
+			for _, o in ipairs(root:GetDescendants()) do
+				local ei = not o:IsDescendantOf(gui) and P.editable(o)
+				if ei and shown(o) and ei.Size.X >= 64 and ei.Size.Y >= 64 then
+					local a = o.AbsoluteSize
+					local score = a.X * a.Y * (o.Name == "RenderImageLabel" and 8 or 1)
+					if a.X >= 80 and a.Y >= 80 and score > bestScore then best, bestScore = { label = o, ei = ei }, score end
+				end
+			end
+		end
+		local pg = LP:FindFirstChildOfClass("PlayerGui")
+		if pg then scan(pg) end
+		if not best then scan(workspace) end
+		return best
+	end
+
+	-- função pura: foto (R,G,B) centralizada no quadro sem distorcer; o que sobra continua como estava
+	function P.build(img, cw, ch, base)
+		local out = buffer.create(cw * ch * 4)
+		buffer.copy(out, 0, base)
+		local s = math.min(cw / img.w, ch / img.h)
+		local w = math.max(1, math.min(cw, math.floor(img.w * s + 0.5)))
+		local h = math.max(1, math.min(ch, math.floor(img.h * s + 0.5)))
+		local ox, oy = math.floor((cw - w) / 2), math.floor((ch - h) / 2)
+		local R, G, B, iw, ih = img.R, img.G, img.B, img.w, img.h
+		for y = 0, h - 1 do
+			local sy = math.max(0, math.min(ih - 1, (y + 0.5) * ih / h - 0.5))
+			local y0 = math.floor(sy)
+			local y1, fy = math.min(y0 + 1, ih - 1), sy - y0
+			for x = 0, w - 1 do
+				local sx = math.max(0, math.min(iw - 1, (x + 0.5) * iw / w - 0.5))
+				local x0 = math.floor(sx)
+				local x1, fx = math.min(x0 + 1, iw - 1), sx - x0
+				local a, b, c, d = y0 * iw + x0 + 1, y0 * iw + x1 + 1, y1 * iw + x0 + 1, y1 * iw + x1 + 1
+				local wa, wb, wc, wd = (1 - fx) * (1 - fy), fx * (1 - fy), (1 - fx) * fy, fx * fy
+				local at = ((oy + y) * cw + ox + x) * 4
+				buffer.writeu8(out, at, math.floor(R[a] * wa + R[b] * wb + R[c] * wc + R[d] * wd + 0.5))
+				buffer.writeu8(out, at + 1, math.floor(G[a] * wa + G[b] * wb + G[c] * wc + G[d] * wd + 0.5))
+				buffer.writeu8(out, at + 2, math.floor(B[a] * wa + B[b] * wb + B[c] * wc + B[d] * wd + 0.5))
+				buffer.writeu8(out, at + 3, 255)
+			end
+			if y % 48 == 47 then task.wait() end
+		end
+		return out
+	end
+
+	------------------------------------------------ envio do jogo (aprendido enquanto você desenha)
+	-- cópia dos argumentos feita dentro do gancho: nada de chamadas com ":" aqui
+	local function copy(v, depth)
+		local t = typeof(v)
+		if t == "buffer" then return { __buf = buffer.tostring(v) } end
+		if t == "table" and depth < 5 then
+			local out = {}
+			for k, x in next, v do out[k] = copy(x, depth + 1) end
+			return out
+		end
+		return v
+	end
+
+	function P.hook()
+		if P.hooked then return true end
+		if not (hookmetamethod and getnamecallmethod) then return false end
+		local old
+		local function handler(self, ...)
+			local sink = P.sink
+			if sink and not (checkcaller and checkcaller()) then
+				local m = getnamecallmethod()
+				if m == "FireServer" or m == "InvokeServer" then pcall(sink, self, m, ...) end
+			end
+			return old(self, ...)
+		end
+		P.hooked = pcall(function()
+			old = hookmetamethod(game, "__namecall", newcclosure and newcclosure(handler) or handler)
+		end)
+		return P.hooked
+	end
+
+	-- procura um argumento que seja o quadro inteiro (4 ou 3 bytes por pixel)
+	function P.findFull(args, n, cw, ch)
+		local function walk(v, path, depth)
+			local data, isBuf
+			if type(v) == "string" then data = v end
+			if type(v) == "table" and v.__buf then data, isBuf = v.__buf, true end
+			if data then
+				for _, bpp in ipairs({ 4, 3 }) do
+					if #data == cw * ch * bpp then return { path = path, bpp = bpp, isBuf = isBuf } end
+				end
+				return nil
+			end
+			if type(v) == "table" and depth < 5 then
+				for k, x in pairs(v) do
+					local p = { table.unpack(path) }
+					p[#p + 1] = k
+					local hit = walk(x, p, depth + 1)
+					if hit then return hit end
+				end
+			end
+			return nil
+		end
+		for i = 1, n do
+			local hit = walk(args[i], { i }, 0)
+			if hit then return hit end
+		end
+		return nil
+	end
+
+	local function revive(v)
+		if type(v) ~= "table" then return v end
+		if v.__buf then return buffer.fromstring(v.__buf) end
+		local out = {}
+		for k, x in pairs(v) do out[k] = revive(x) end
+		return out
+	end
+
+	function P.send(pixels)
+		local s = P.sender
+		if not s then return false end
+		local data = buffer.tostring(pixels)
+		if s.bpp == 3 then data = data:gsub("(...).", "%1") end
+		local args = {}
+		for i = 1, s.n do args[i] = revive(s.args[i]) end
+		local at = args
+		for i = 1, #s.path - 1 do at = at[s.path[i]] end
+		at[s.path[#s.path]] = s.isBuf and buffer.fromstring(data) or data
+		task.spawn(function()
+			pcall(function()
+				if s.method == "FireServer" then
+					s.remote:FireServer(table.unpack(args, 1, s.n))
+				else
+					s.remote:InvokeServer(table.unpack(args, 1, s.n))
+				end
+			end)
+		end)
+		return true
+	end
+
+	local function hex(str, max)
+		return (str:sub(1, max):gsub(".", function(ch) return string.format("%02x", ch:byte()) end))
+	end
+	local function describe(v, depth)
+		local t = typeof(v)
+		if t == "table" and v.__buf then return "buffer[" .. #v.__buf .. "] " .. hex(v.__buf, 96) end
+		if t == "string" then
+			if v:find("[%z\1-\8\14-\31]") then return "bytes[" .. #v .. "] " .. hex(v, 96) end
+			return string.format("%q", v:sub(1, 120))
+		end
+		if t == "table" then
+			if depth >= 3 then return "{...}" end
+			local out, n = {}, 0
+			for k, x in pairs(v) do
+				n = n + 1
+				if n > 24 then out[#out + 1] = "..." break end
+				out[#out + 1] = tostring(k) .. "=" .. describe(x, depth + 1)
+			end
+			return "{" .. table.concat(out, ", ") .. "}"
+		end
+		return t .. " " .. tostring(v)
+	end
+
+	function P.finishLearn()
+		local rec = P.rec
+		if not rec then return end
+		P.rec, P.sink = nil, nil
+		local lines = { "Atelie envio | PlaceId " .. tostring(game.PlaceId) .. " | quadro " .. rec.cw .. "x" .. rec.ch, "" }
+		local full
+		for i, c in ipairs(rec.calls) do
+			local parts = {}
+			for j = 1, c.n do parts[#parts + 1] = describe(c.args[j], 0) end
+			local ok, name = pcall(function() return c.remote:GetFullName() end)
+			lines[#lines + 1] = string.format("#%d +%.2fs %s %s :: %s", i, c.t, c.method, ok and name or tostring(c.remote), table.concat(parts, " | "))
+			local hit = rec.cw > 0 and P.findFull(c.args, c.n, rec.cw, rec.ch)
+			if hit then
+				hit.remote, hit.method, hit.args, hit.n = c.remote, c.method, c.args, c.n
+				full = hit
+			end
+		end
+		local file = FOLDER .. "/envio_" .. tostring(game.PlaceId) .. ".txt"
+		local saved = canFile and pcall(writefile, file, table.concat(lines, "\n"))
+		if full then
+			P.sender = full
+			fail("Envio aprendido! O próximo Colar também manda a foto pro jogo.")
+		elseif #rec.calls == 0 then
+			fail("O jogo não enviou nada. Desenhe um risco durante a gravação.")
+		else
+			fail(saved and ("Formato próprio do jogo: me mande " .. file) or "Formato próprio do jogo e não consegui salvar o arquivo.")
+		end
+	end
+
+	function P.learn()
+		if P.rec then return P.finishLearn() end
+		if not P.hook() then return fail("Este executor não permite aprender o envio.") end
+		local cv = P.find()
+		local rec = { calls = {}, t0 = os.clock(), cw = cv and cv.ei.Size.X or 0, ch = cv and cv.ei.Size.Y or 0 }
+		P.rec = rec
+		local bytes = 0
+		P.sink = function(remote, method, ...)
+			if #rec.calls >= 250 or bytes > 12000000 then return end
+			local n = select("#", ...)
+			local args = {}
+			for i = 1, n do
+				local v = select(i, ...)
+				args[i] = copy(v, 0)
+				if type(args[i]) == "table" and args[i].__buf then bytes = bytes + #args[i].__buf end
+			end
+			rec.calls[#rec.calls + 1] = { remote = remote, method = method, args = args, n = n, t = os.clock() - rec.t0 }
+		end
+		fail("Gravando: faça UM risco (e envie, se tiver botão). Toque em Envio de novo.")
+		task.delay(40, function()
+			if P.rec == rec then P.finishLearn() end
+		end)
+	end
+
+	------------------------------------------------ colar e desfazer
+	function P.paste()
+		if P.busy or S.drawing then return end
+		local url = input.Text:match("^%s*(.-)%s*$")
+		if url == "" then return fail("Cole um link ou escolha uma imagem na busca.") end
+		local cv = P.find()
+		if not cv then
+			pcall(detect)
+			return fail("Este jogo não tem quadro colável. Use Desenhar.")
+		end
+		P.busy = true
+		task.spawn(function()
+			local ok, err = pcall(function()
+				local size = cv.ei.Size
+				local cw, ch = math.floor(size.X), math.floor(size.Y)
+				status.Text = "Carregando a foto em " .. cw .. "x" .. ch .. "..."
+				local img = loadImage(url, math.min(1024, math.max(cw, ch)))
+				local before = cv.ei:ReadPixelsBuffer(Vector2.zero, size)
+				local pixels = P.build(img, cw, ch, before)
+				cv.ei:WritePixelsBuffer(Vector2.zero, size, pixels)
+				P.undo = { ei = cv.ei, size = size, pixels = before }
+				local sent = P.send(pixels)
+				local mark = make("UIStroke", { Color = C.yellow, Thickness = 4 }, cv.label)
+				task.delay(1.2, function() mark:Destroy() end)
+				task.wait(1.2)
+				local same = buffer.tostring(cv.ei:ReadPixelsBuffer(Vector2.zero, size)) == buffer.tostring(pixels)
+				if not same then
+					fail("O jogo redesenhou por cima: ele guarda a própria cópia. Use Desenhar.")
+				elseif sent then
+					fail("Foto colada e enviada ao jogo.")
+				else
+					fail("Colada na SUA tela. Pra outros verem, toque em Envio.")
+				end
+			end)
+			if not ok then fail("Falhou: " .. tostring(err):gsub("^.-:%d+: ", "")) end
+			P.busy = false
+		end)
+	end
+
+	function P.revert()
+		local u = P.undo
+		if not u then return toast("Nada pra desfazer") end
+		if pcall(function() u.ei:WritePixelsBuffer(Vector2.zero, u.size, u.pixels) end) then toast("Colagem desfeita") end
+		P.undo = nil
+	end
+
+	button(panel, "📋 Colar idêntico", UDim2.fromOffset(12, 332), UDim2.fromOffset(148, 32), C.yellow, function() S.url = input.Text; P.paste() end)
+	button(panel, "📡 Envio", UDim2.fromOffset(164, 332), UDim2.fromOffset(96, 32), C.card, function() P.learn() end)
+	button(panel, "↩", UDim2.fromOffset(264, 332), UDim2.fromOffset(24, 32), C.card, function() P.revert() end)
 end
 
 ---------------------------------------------------------------- galeria: busca imagens sem sair do jogo
